@@ -18,7 +18,7 @@ make run
 
 ## Plan a day
 
-Open **Today** (⌘1), **This Week** (⌘2) or **Tasks** (⌘3). Use ⌘N to focus the task field and Return to save. Today and This Week default to today's date. Tasks and custom lists default to no date. Use the date button to choose a different day.
+Open **Today** (⌘1), **This Week** (⌘2) or **Tasks** (⌘3). Click **+ New task** on the right below the open tasks, or press ⌘N to jump to the input field. Press Return to save or Esc to cancel. Today and This Week default to today's date. Tasks and custom lists default to no date. Use the date button to choose a different day.
 
 **Tasks** includes all tasks, including future and unassigned ones. Today and This Week include tasks planned for the period and tasks with an open step scheduled during it. A task appears once in each view. This Week groups by the first matching day. The week starts on Monday by default and can start on Sunday in Settings.
 

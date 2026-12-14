@@ -4,6 +4,8 @@ import ZtodoCore
 struct TaskBoard: View {
     @Bindable var workspace: Workspace
     let compact: Bool
+    @State private var isComposing = false
+    @State private var createdTaskID: UUID?
     @State private var newTitle = ""
     @State private var planned: Day?
     @State private var showDate = false
@@ -30,19 +32,22 @@ struct TaskBoard: View {
         VStack(spacing: 0) {
             header
             Rule()
-            if workspace.isSearching { search } else { composer }
+            if workspace.isSearching { search }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if !events.isEmpty { agenda }
                         if open.isEmpty && events.isEmpty {
                             EmptyBoard(section: workspace.section, hasCompleted: !done.isEmpty,
-                                       searching: workspace.isSearching, start: { workspace.newTask() })
+                                       searching: workspace.isSearching)
                         }
                         if workspace.section == .week {
                             weekRows(open)
                         } else {
                             ForEach(open) { item in row(item) }
+                        }
+                        if !workspace.isSearching {
+                            newTaskControl.id(Field.composer)
                         }
                         if !done.isEmpty {
                             completedHeader(done.count)
@@ -56,6 +61,14 @@ struct TaskBoard: View {
                 .onChange(of: workspace.selectedTaskID) { _, id in
                     guard let id else { return }
                     scroll.scrollTo(id)
+                }
+                .onChange(of: workspace.focusComposer) { _, _ in
+                    isComposing = true
+                    // Leaving search replaces the filtered rows and the scroll target.
+                    DispatchQueue.main.async { scroll.scrollTo(Field.composer) }
+                }
+                .onChange(of: createdTaskID) { _, id in
+                    if let id { DispatchQueue.main.async { scroll.scrollTo(id) } }
                 }
                 .id(workspace.section)
             }
@@ -81,16 +94,15 @@ struct TaskBoard: View {
         }
         .onAppear { planned = workspace.schedule.defaultDay(in: workspace.section) }
         .onChange(of: workspace.section) { _, section in
+            if cleanTitle.isEmpty { isComposing = false }
             planned = workspace.schedule.defaultDay(in: section)
         }
         .onChange(of: workspace.schedule.today) { previous, _ in
             if dated && planned == previous { planned = workspace.schedule.today }
         }
-        .onChange(of: workspace.isSearching) { _, searching in focus = searching ? .search : .composer }
         .onChange(of: workspace.query) { _, query in
             if let task = workspace.selectedTask, !task.matches(query) { workspace.selectedTaskID = nil }
         }
-        .onChange(of: workspace.focusComposer) { _, _ in focus = .composer }
     }
 
     private var header: some View {
@@ -136,6 +148,7 @@ struct TaskBoard: View {
             Image(systemName: "magnifyingglass").foregroundStyle(Ink.muted)
             TextField("Search tasks, steps and notes", text: $workspace.query)
                 .textFieldStyle(.plain).focused($focus, equals: .search)
+                .task { await focusField(.search) }
                 .onExitCommand { workspace.query = ""; workspace.isSearching = false }
             if !workspace.query.isEmpty {
                 IconButton("xmark.circle.fill", "Clear search") { workspace.query = "" }
@@ -146,23 +159,56 @@ struct TaskBoard: View {
         .background(Ink.raised)
     }
 
-    private var composer: some View {
-        HStack(spacing: 9) {
-            Button {
-                if cleanTitle.isEmpty { focus = .composer } else { createTask() }
-            } label: {
-                Image(systemName: "plus").font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Ink.blue).frame(width: 22, height: 24).contentShape(Rectangle())
+    private var newTaskControl: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if isComposing {
+                composer
+            } else {
+                Button(action: workspace.newTask) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                        Text("New task")
+                        Text("⌘N").font(.system(size: 11, design: .monospaced)).opacity(0.7)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Ink.blue)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Ink.soft, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).stroke(Ink.accentBorder) }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New task (⌘N)")
+                .accessibilityLabel("New task")
             }
-            .buttonStyle(.plain).help("Add a task").accessibilityLabel("Add a task")
+        }
+        .frame(height: 40)
+        .padding(.leading, compact ? 8 : 14)
+        .padding(.trailing, compact ? 14 : 24)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func focusField(_ field: Field) async {
+        // Let AppKit attach the new text field before it becomes first responder.
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        focus = field
+    }
+
+    private var composer: some View {
+        HStack(spacing: 8) {
             TextField("Add a task", text: $newTitle)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($focus, equals: .composer)
+                .task(id: workspace.focusComposer) { await focusField(.composer) }
                 .onSubmit { createTask() }
-                .onExitCommand { newTitle = ""; focus = nil }
+                .onExitCommand(perform: closeComposer)
             Button { showDate = true } label: {
-                if compact && !cleanTitle.isEmpty {
+                if compact {
                     Image(systemName: planned == nil ? "calendar" : "calendar.badge.checkmark")
                         .foregroundStyle(planned == nil ? Ink.muted : Ink.blue)
                         .frame(width: 24, height: 24)
@@ -176,16 +222,15 @@ struct TaskBoard: View {
             .popover(isPresented: $showDate) {
                 DayPicker(schedule: workspace.schedule, day: planned) { planned = $0; focus = .composer }
             }
-            if !cleanTitle.isEmpty {
-                IconButton("return", "Save task", color: Ink.blue, action: createTask)
-            }
+            IconButton("return", "Save task", color: Ink.blue, action: createTask)
+                .disabled(cleanTitle.isEmpty)
+            IconButton("xmark", "Cancel new task", action: closeComposer)
         }
         .padding(.horizontal, 10)
+        .frame(maxWidth: 480)
         .frame(height: 40)
         .background(Ink.raised, in: RoundedRectangle(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).stroke(focus == .composer ? Ink.blue.opacity(0.6) : Ink.border) }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
     }
 
     private var cleanTitle: String { newTitle.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -194,10 +239,16 @@ struct TaskBoard: View {
         guard !cleanTitle.isEmpty else { return }
         let item = Todo(cleanTitle, listID: workspace.section.listID, day: planned)
         workspace.planner.items.insert(item, at: 0)
+        createdTaskID = item.id
+        workspace.checkVisibility(item.id)
+        closeComposer()
+    }
+
+    private func closeComposer() {
+        focus = nil
+        isComposing = false
         newTitle = ""
         planned = workspace.schedule.defaultDay(in: workspace.section)
-        workspace.checkVisibility(item.id)
-        focus = .composer
     }
 
     private func row(_ item: Todo) -> some View {
@@ -280,7 +331,6 @@ private struct EmptyBoard: View {
     let section: SectionID
     let hasCompleted: Bool
     let searching: Bool
-    let start: () -> Void
 
     private var title: String {
         if searching { return "No matching tasks" }
@@ -302,16 +352,6 @@ private struct EmptyBoard: View {
                 .frame(height: 42)
                 .accessibilityHidden(true)
             Text(title).font(.system(size: 15, weight: .semibold))
-            if !searching && !hasCompleted {
-                Button(action: start) {
-                    HStack(spacing: 6) {
-                        Text("Add a task")
-                        Text("⌘N").font(.system(size: 11)).foregroundStyle(Ink.muted)
-                    }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Ink.blue)
-            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 42)

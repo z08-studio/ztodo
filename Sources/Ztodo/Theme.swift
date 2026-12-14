@@ -13,6 +13,7 @@ enum Ink {
     static let border = Color(nsColor: adaptive(0xD8DEE6, 0x39485C))
     static let blue = Color(nsColor: adaptive(0x215DB3, 0x95BFFF))
     static let soft = Color(nsColor: adaptive(0xDFEAFF, 0x243F65))
+    static let accentBorder = Color(nsColor: adaptive(0x91AED9, 0x557AAF))
     static let danger = Color(nsColor: adaptive(0xB83F50, 0xFF8E9A))
     static let green = Color(nsColor: adaptive(0x247B5A, 0x68D3A0))
 

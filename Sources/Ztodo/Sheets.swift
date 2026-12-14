@@ -35,8 +35,7 @@ struct SheetView: View {
                 Text("Delete “\(item.title)”?").font(.title3.bold()).lineLimit(3)
                 Text("This also deletes all steps and notes for this task.")
                 actions("Delete Task", destructive: true) {
-                    workspace.planner.items.removeAll { $0.id == item.id }
-                    workspace.expanded = nil
+                    workspace.deleteTask(item.id)
                 }
             case .calendar(let draft):
                 CalendarSheet(workspace: workspace, draft: draft)

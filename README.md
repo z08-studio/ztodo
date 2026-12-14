@@ -24,7 +24,9 @@ Open **Today** (⌘1), **This Week** (⌘2) or **Tasks** (⌘3). Use ⌘N to foc
 
 Create a list with ⇧⌘N. Use the list menu to rename or remove it. Removing a list keeps its tasks. Use ⌘F to search the current list, including titles and notes at both levels.
 
-Open a task to edit its title, day, list, repeat rule and notes. Enter a step and press Return. Drag its handle onto another step to take that position, or use **Move Up** and **Move Down**. The note and clock buttons edit each step independently. Step times are scheduled instants. Ztodo does not send notifications.
+Click a task to open its details on the right. Select another row to switch tasks, or use the close button or Esc to return to the full list. Drag the divider to resize the panel and double-click it to restore automatic sizing. Edit the title, date, repeat rule and notes in the panel. Use the list menu at the top to move the task.
+
+Enter a step and press Return. An unfinished step stays with its task while you switch between tasks in the same session. Drag its handle onto another step to take that position, or use **Move Up** and **Move Down**. The note and clock buttons edit each step independently. Step times are scheduled instants. Ztodo does not send notifications.
 
 ### Repeats
 
@@ -49,6 +51,6 @@ Tasks are saved atomically to `~/Library/Application Support/Ztodo/tasks.json`. 
 
 ## Verification
 
-The core tests cover schedule boundaries, recurrence, daylight saving time, step order, list removal, file recovery and window geometry. App tests cover drop targets, calendar selection, denied access, export timing and write restrictions using a simulated calendar service.
+The core tests cover schedule boundaries, recurrence, daylight saving time, step order, list removal, file recovery and window geometry. App tests cover panel sizing, task selection, step drafts and drop targets. Calendar tests use a simulated service to check selection, denied access, export timing and write restrictions.
 
 For an end-to-end calendar check, use a private test calendar in each provider. Confirm that events appear, deselection hides them, and a manually copied task and step arrive at the expected dates. Verify that a read-only calendar cannot be selected as a destination.

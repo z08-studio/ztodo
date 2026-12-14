@@ -3,6 +3,7 @@ import ZtodoCore
 
 struct TaskBoard: View {
     @Bindable var workspace: Workspace
+    let compact: Bool
     @State private var newTitle = ""
     @State private var planned: Day?
     @State private var showDate = false
@@ -22,7 +23,7 @@ struct TaskBoard: View {
     var body: some View {
         let items = workspace.planner.items.filter {
             $0.belongs(to: workspace.section, schedule: workspace.schedule)
-                && ($0.id == workspace.expanded || $0.matches(workspace.query))
+                && ($0.id == workspace.selectedTaskID || $0.matches(workspace.query))
         }
         let open = items.filter { !$0.isDone }
         let done = items.filter(\.isDone).sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
@@ -52,9 +53,9 @@ struct TaskBoard: View {
                     }
                     .padding(.bottom, 16)
                 }
-                .onChange(of: workspace.expanded) { _, id in
+                .onChange(of: workspace.selectedTaskID) { _, id in
                     guard let id else { return }
-                    withAnimation(.easeOut(duration: 0.18)) { scroll.scrollTo(id, anchor: .top) }
+                    scroll.scrollTo(id)
                 }
                 .id(workspace.section)
             }
@@ -65,7 +66,7 @@ struct TaskBoard: View {
                     if let id = workspace.revealID {
                         Button("Show") {
                             workspace.select(.tasks)
-                            workspace.expanded = id
+                            workspace.selectedTaskID = id
                         }
                         .buttonStyle(.plain).foregroundStyle(Ink.blue)
                     }
@@ -87,7 +88,7 @@ struct TaskBoard: View {
         }
         .onChange(of: workspace.isSearching) { _, searching in focus = searching ? .search : .composer }
         .onChange(of: workspace.query) { _, query in
-            if !query.isEmpty { workspace.expanded = nil }
+            if let task = workspace.selectedTask, !task.matches(query) { workspace.selectedTaskID = nil }
         }
         .onChange(of: workspace.focusComposer) { _, _ in focus = .composer }
     }
@@ -95,11 +96,11 @@ struct TaskBoard: View {
     private var header: some View {
         HStack(spacing: 10) {
             Text(workspace.title(for: workspace.section)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-            if workspace.section == .today {
+            if !compact && workspace.section == .today {
                 Text(workspace.schedule.today.start(in: workspace.schedule.calendar)
                     .formatted(.dateTime.weekday(.wide).month(.wide).day()))
                     .foregroundStyle(Ink.muted).lineLimit(1)
-            } else if workspace.section == .week {
+            } else if !compact && workspace.section == .week {
                 let week = workspace.schedule.week
                 Text((week.start..<week.end.addingTimeInterval(-1)).formatted(.interval.month().day()))
                     .foregroundStyle(Ink.muted).lineLimit(1)
@@ -161,10 +162,17 @@ struct TaskBoard: View {
                 .onSubmit { createTask() }
                 .onExitCommand { newTitle = ""; focus = nil }
             Button { showDate = true } label: {
-                ToolLabel(icon: "calendar", text: planned.map { workspace.label($0) } ?? "Date", active: planned != nil)
+                if compact && !cleanTitle.isEmpty {
+                    Image(systemName: planned == nil ? "calendar" : "calendar.badge.checkmark")
+                        .foregroundStyle(planned == nil ? Ink.muted : Ink.blue)
+                        .frame(width: 24, height: 24)
+                        .accessibilityLabel(planned.map { workspace.label($0) } ?? "Date")
+                } else {
+                    ToolLabel(icon: "calendar", text: planned.map { workspace.label($0) } ?? "Date", active: planned != nil)
+                }
             }
             .buttonStyle(.plain)
-            .help("Plan for a day")
+            .help(planned.map { workspace.label($0) } ?? "Plan for a day")
             .popover(isPresented: $showDate) {
                 DayPicker(schedule: workspace.schedule, day: planned) { planned = $0; focus = .composer }
             }
@@ -193,14 +201,8 @@ struct TaskBoard: View {
     }
 
     private func row(_ item: Todo) -> some View {
-        // Resolve by identity on every access so deletion and repeat insertion can't shift an editor to another task.
-        let binding = Binding<Todo>(get: { workspace.planner.items.first { $0.id == item.id } ?? item },
-                                    set: { updated in
-            guard let i = workspace.planner.items.firstIndex(where: { $0.id == item.id }) else { return }
-            workspace.planner.items[i] = updated
-        })
-        return TaskRow(workspace: workspace, item: binding)
-            .padding(.horizontal, 14)
+        TaskRow(workspace: workspace, item: item, compact: compact)
+            .padding(.horizontal, compact ? 8 : 14)
             .id(item.id)
     }
 
@@ -219,7 +221,12 @@ struct TaskBoard: View {
     }
 
     private func completedHeader(_ count: Int) -> some View {
-        Button { workspace.showCompleted.toggle() } label: {
+        Button {
+            workspace.showCompleted.toggle()
+            if !workspace.showCompleted && workspace.selectedTask?.isDone == true {
+                workspace.selectedTaskID = nil
+            }
+        } label: {
             HStack(spacing: 7) {
                 Image(systemName: workspace.showCompleted ? "chevron.down" : "chevron.right").font(.caption2)
                 Text("Completed").fontWeight(.medium)

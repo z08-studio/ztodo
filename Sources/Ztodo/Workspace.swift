@@ -42,7 +42,12 @@ final class Workspace {
     private(set) var schedule: Schedule
     let calendars = Calendars()
     var section = SectionID.today
-    var expanded: UUID?
+    var selectedTaskID: UUID?
+    var selectedTask: Todo? {
+        guard let selectedTaskID else { return nil }
+        return planner.items.first { $0.id == selectedTaskID }
+    }
+    var stepDrafts: [UUID: String] = [:]
     var sheet: EditorSheet?
     var settingsPage = SettingsPage.general
     var isSearching = false
@@ -79,9 +84,8 @@ final class Workspace {
     @ObservationIgnored private let defaults = UserDefaults.standard
     let storage: Storage
 
-    init() {
-        let file = URL.applicationSupportDirectory.appending(path: "Ztodo/tasks.json")
-        storage = Storage(url: file)
+    init(storage: Storage = Storage(url: URL.applicationSupportDirectory.appending(path: "Ztodo/tasks.json"))) {
+        self.storage = storage
         let defaults = UserDefaults.standard
         floats = defaults.bool(forKey: "floats")
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
@@ -89,7 +93,7 @@ final class Workspace {
         firstWeekday = weekday
         schedule = Self.makeSchedule(firstWeekday: weekday)
         do {
-            planner = try Storage(url: file).load()
+            planner = try storage.load()
         } catch {
             planner = Planner()
             loadError = error.localizedDescription
@@ -154,7 +158,7 @@ final class Workspace {
 
     func select(_ next: SectionID) {
         section = next
-        expanded = nil
+        selectedTaskID = nil
         notice = nil
         isSearching = false
         query = ""
@@ -180,12 +184,20 @@ final class Workspace {
     func checkVisibility(_ id: UUID) {
         guard let item = planner.items.first(where: { $0.id == id }),
               !item.belongs(to: section, schedule: schedule) else { return }
-        expanded = nil
+        // A date or step edit can move the task out of the current list mid-edit.
+        // Keep its inspector available until the user closes it or changes selection.
         message("Saved in \(title(for: item.listID.map(SectionID.list) ?? .tasks)).", reveal: item.id)
     }
 
+    func deleteTask(_ id: UUID) {
+        if selectedTaskID == id { selectedTaskID = nil }
+        if revealID == id { notice = nil; revealID = nil }
+        stepDrafts[id] = nil
+        planner.items.removeAll { $0.id == id }
+    }
+
     func toggle(_ item: Todo) {
-        expanded = nil
+        if selectedTaskID == item.id { selectedTaskID = nil }
         if let id = planner.toggle(item.id, at: Date(), calendar: schedule.calendar),
            let next = planner.items.first(where: { $0.id == id }), let day = next.day {
             message("Next occurrence on \(label(day, relative: false)).", reveal: id)

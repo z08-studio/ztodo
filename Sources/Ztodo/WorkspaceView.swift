@@ -6,8 +6,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     @AppStorage("collapsed") private var collapsed = false
     @AppStorage("sidebarWidth") private var width = 224.0
-    @State private var dragWidth: Double?
-    @State private var overDivider = false
+    @AppStorage("taskPanelWidth") private var panelWidth = 0.0
 
     var body: some View {
         VStack(spacing: 8) {
@@ -29,38 +28,46 @@ struct WorkspaceView: View {
                     .font(.callout)
                 }
                 GeometryReader { proxy in
-                    let maximum = min(320, max(176, proxy.size.width - 440))
-                    let resolved = collapsed ? 44 : min(maximum, max(176, width))
+                    let task = workspace.selectedTask
+                    let columns = WorkspaceColumns(width: proxy.size.width, collapsed: collapsed,
+                                                   sidebar: width, panel: task == nil ? nil : panelWidth)
                     HStack(spacing: 0) {
-                        Sidebar(workspace: workspace, collapsed: $collapsed)
-                            .frame(width: resolved)
+                        Sidebar(workspace: workspace, collapsed: $collapsed, compact: columns.sidebar < 176)
+                            .frame(width: columns.sidebar)
                             .background(Ink.sidebar)
-                            .overlay(alignment: .trailing) {
-                                Rectangle().fill(overDivider ? Ink.blue : Ink.border).frame(width: 1)
-                            }
-                        TaskBoard(workspace: workspace)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .background(Ink.paper)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border) }
-                    .overlay(alignment: .leading) {
-                        if !collapsed {
-                            Color.clear.frame(width: 8).contentShape(Rectangle())
-                                .onHover { inside in
-                                    overDivider = inside
-                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                                }
-                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                    .onChanged { value in
-                                        if dragWidth == nil { dragWidth = resolved }
-                                        width = min(maximum, max(176, (dragWidth ?? resolved) + value.translation.width))
-                                    }
-                                    .onEnded { _ in dragWidth = nil })
-                                .onTapGesture(count: 2) { width = 224 }
-                                .offset(x: resolved - 4)
+                        TaskBoard(workspace: workspace, compact: columns.board < 310)
+                            .frame(width: columns.board)
+                        if let task {
+                            TaskPanel(workspace: workspace, task: task)
+                                .id(task.id)
+                                .frame(width: columns.panel)
+                                .background(Ink.raised)
                         }
                     }
+                    .frame(maxHeight: .infinity)
+                    .background(Ink.paper)
+                    .overlay(alignment: .leading) {
+                        if collapsed || columns.sidebarLimits.lowerBound == columns.sidebarLimits.upperBound {
+                            Rectangle().fill(Ink.border).frame(width: 1).offset(x: columns.sidebar - 1)
+                        } else {
+                            ColumnDivider(preference: $width, current: columns.sidebar,
+                                          limits: columns.sidebarLimits, reset: 224, trailing: false)
+                                .offset(x: columns.sidebar - 4)
+                        }
+                    }
+                    .overlay(alignment: .trailing) {
+                        if task != nil {
+                            if columns.panelLimits.lowerBound == columns.panelLimits.upperBound {
+                                Rectangle().fill(Ink.border).frame(width: 1).offset(x: -columns.panel)
+                            } else {
+                                ColumnDivider(preference: $panelWidth, current: columns.panel,
+                                              limits: columns.panelLimits, reset: 0, trailing: true)
+                                    .offset(x: 4 - columns.panel)
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border) }
                 }
             }
         }
@@ -86,9 +93,71 @@ struct WorkspaceView: View {
     }
 }
 
+// Clamp only the displayed widths. Closing the inspector restores the preferred sidebar.
+struct WorkspaceColumns {
+    let sidebar: CGFloat
+    let board: CGFloat
+    let panel: CGFloat
+    let sidebarLimits: ClosedRange<CGFloat>
+    let panelLimits: ClosedRange<CGFloat>
+
+    init(width: CGFloat, collapsed: Bool, sidebar preferred: CGFloat, panel requested: CGFloat?) {
+        let minimumBoard: CGFloat = 240
+        let minimumPanel: CGFloat = 304
+        let available = max(0, width)
+        let reserve = requested == nil ? 440 : minimumBoard + minimumPanel
+        let maxSidebar = min(320, max(0, available - reserve))
+        sidebarLimits = min(176, maxSidebar)...maxSidebar
+        sidebar = collapsed ? min(44, available) : min(maxSidebar, max(sidebarLimits.lowerBound, preferred))
+        let remaining = available - sidebar
+        let maxPanel = min(640, max(0, remaining - minimumBoard))
+        panelLimits = min(minimumPanel, maxPanel)...maxPanel
+        if let requested {
+            let target = requested > 0 ? requested : min(480, (remaining * 0.48).rounded())
+            panel = min(maxPanel, max(panelLimits.lowerBound, target))
+        } else {
+            panel = 0
+        }
+        board = remaining - panel
+    }
+}
+
+private struct ColumnDivider: View {
+    @Binding var preference: Double
+    let current: CGFloat
+    let limits: ClosedRange<CGFloat>
+    let reset: CGFloat
+    let trailing: Bool
+    @State private var initial: CGFloat?
+    @State private var hovering = false
+
+    var body: some View {
+        Rectangle().fill(hovering || initial != nil ? Ink.blue : Ink.border)
+            .frame(width: 1)
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                guard hovering != inside else { return }
+                hovering = inside
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .onDisappear { if hovering { NSCursor.pop(); hovering = false } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if initial == nil { initial = current }
+                    let delta = value.translation.width * (trailing ? -1 : 1)
+                    preference = min(limits.upperBound, max(limits.lowerBound, (initial ?? current) + delta))
+                }
+                .onEnded { _ in initial = nil })
+            .onTapGesture(count: 2) { preference = reset }
+            .help("Drag to resize. Double-click to reset.")
+    }
+}
+
 private struct Sidebar: View {
     let workspace: Workspace
     @Binding var collapsed: Bool
+    let compact: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -137,11 +206,11 @@ private struct Sidebar: View {
             }
             Rule()
             Button { workspace.showSettings(.calendars) } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 5 : 8) {
                     Image(systemName: "calendar.badge.clock").frame(width: 17)
                     if !collapsed {
-                        Text("Calendars")
-                        Spacer()
+                        Text("Calendars").lineLimit(1).minimumScaleFactor(0.9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         if !workspace.calendars.enabled.isEmpty {
                             Text("\(workspace.calendars.enabled.count)").monospacedDigit()
                         } else {
@@ -149,7 +218,7 @@ private struct Sidebar: View {
                         }
                     }
                 }
-                .padding(.horizontal, collapsed ? 0 : 18)
+                .padding(.horizontal, collapsed ? 0 : compact ? 14 : 18)
                 .frame(maxWidth: .infinity)
                 .frame(height: 42)
                 .contentShape(Rectangle())
@@ -167,7 +236,7 @@ private struct Sidebar: View {
             !$0.isDone && $0.belongs(to: section, schedule: workspace.schedule)
         }.count
         return NavRow(title: workspace.title(for: section), icon: icon, count: count, collapsed: collapsed,
-                      selected: workspace.section == section) { workspace.select(section) }
+                      compact: compact, selected: workspace.section == section) { workspace.select(section) }
     }
 }
 
@@ -176,24 +245,27 @@ private struct NavRow: View {
     let icon: String
     let count: Int
     let collapsed: Bool
+    let compact: Bool
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: compact ? 5 : 8) {
                 Image(systemName: icon).frame(width: 17)
                 if !collapsed {
                     Text(title).lineLimit(1)
-                    Spacer(minLength: 4)
+                        .minimumScaleFactor(0.9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if count > 0 {
                         Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .fixedSize()
                             .foregroundStyle(selected ? Ink.blue : Ink.muted)
                     }
                 }
             }
-            .padding(.horizontal, collapsed ? 0 : 10)
+            .padding(.horizontal, collapsed ? 0 : compact ? 6 : 10)
             .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
             .frame(height: 34)
             .foregroundStyle(selected ? Ink.blue : Ink.secondary)

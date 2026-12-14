@@ -6,7 +6,7 @@ struct StepDestination: Equatable {
     let after: Bool
 }
 
-// A drag belongs to one expanded task. Row heights include optional notes and times.
+// A drag belongs to the selected task. Row heights include optional notes and times.
 struct StepDrag {
     let taskID: UUID
     let stepID: UUID

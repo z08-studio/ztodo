@@ -22,13 +22,21 @@ func draw(_ pixels: Int, to file: URL) throws {
     NSColor.systemBlue.setFill()
     tile.fill()
     g.restoreGState()
-    NSGradient(starting: NSColor(srgbRed: 0.30, green: 0.62, blue: 1, alpha: 1),
-               ending: NSColor(srgbRed: 0.08, green: 0.27, blue: 0.69, alpha: 1))!
-        .draw(in: tile, angle: -70)
+    NSGradient(colors: [
+        NSColor(srgbRed: 74 / 255, green: 184 / 255, blue: 1, alpha: 1),
+        NSColor(srgbRed: 32 / 255, green: 137 / 255, blue: 252 / 255, alpha: 1),
+        NSColor(srgbRed: 18 / 255, green: 85 / 255, blue: 212 / 255, alpha: 1)
+    ])!.draw(in: tile, angle: -70)
 
+    // Keep both ends clear of the checkmark, even at small Finder sizes.
+    let arc: (start: CGFloat, end: CGFloat, width: CGFloat) = switch pixels {
+    case ..<32: (64, 357, 68)
+    case ..<64: (60, 362, 64)
+    default: (58.5, 364, 64)
+    }
     let ring = NSBezierPath()
-    ring.appendArc(withCenter: NSPoint(x: 499, y: 502), radius: 247, startAngle: 58, endAngle: 370)
-    ring.lineWidth = 68
+    ring.appendArc(withCenter: NSPoint(x: 499, y: 502), radius: 247, startAngle: arc.start, endAngle: arc.end)
+    ring.lineWidth = arc.width
     ring.lineCapStyle = .round
     NSColor.white.withAlphaComponent(0.80).setStroke()
     ring.stroke()

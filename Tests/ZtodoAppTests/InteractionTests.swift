@@ -1,40 +1,60 @@
 import CoreGraphics
-import EventKit
 import Foundation
 import Testing
 import ZtodoCore
 @testable import Ztodo
 
+private let googleID = "123-ztodo.apps.googleusercontent.com"
+private let outlookID = "44444444-1111-2222-3333-444444444444"
+private let google = CalendarAccount(provider: .google, clientID: googleID, subject: "1", name: "Home")
+private let outlook = CalendarAccount(provider: .outlook, clientID: outlookID, subject: "1", name: "Work")
+
 private actor FakeCalendarService: CalendarService {
-    nonisolated let authorization: EKAuthorizationStatus
     private(set) var writes = [String]()
-    private(set) var reads = [Set<String>]()
+    private(set) var reads = [String]()
     private(set) var prompts = 0
+    private(set) var removed = [String]()
+    private var failing: String?
+    private var duringDisconnect: (@MainActor @Sendable () -> Void)?
 
-    init(_ authorization: EKAuthorizationStatus) { self.authorization = authorization }
+    func onDisconnect(_ action: @escaping @MainActor @Sendable () -> Void) {
+        duringDisconnect = action
+    }
 
-    func request() async throws -> Bool {
+    func fail(_ account: CalendarAccount) { failing = account.id }
+
+    func connect(_ login: CalendarLogin, callback: URL) -> CalendarAccount {
         prompts += 1
-        return authorization == .fullAccess
+        return login.provider == .google ? google : outlook
     }
 
-    func snapshot(ids: Set<String>, interval: DateInterval) -> ([CalendarChoice], [AgendaEntry]) {
-        reads.append(ids)
+    func disconnect(_ account: CalendarAccount) async {
+        let action = duringDisconnect
+        duringDisconnect = nil
+        await action?()
+        removed.append(account.id)
+    }
+
+    func calendars(for account: CalendarAccount) throws -> [CalendarChoice] {
+        guard account.id != failing else { throw CalendarAccessError.signIn }
         let color = CGColor(gray: 0.5, alpha: 1)
-        let choices = [
-            CalendarChoice(id: "g", source: "Google", name: "Home", color: color, writable: true),
-            CalendarChoice(id: "e", source: "Exchange", name: "Work", color: color, writable: true),
-            CalendarChoice(id: "s", source: "Exchange", name: "Shared", color: color, writable: false)
-        ]
-        let events = choices.enumerated().map { i, choice in
-            AgendaEntry(id: i, title: choice.name, start: interval.start,
-                        end: interval.start.addingTimeInterval(1800), allDay: false, calendar: choice)
+        var choices = [CalendarChoice(account: account, remoteID: "main", name: account.name,
+                                      color: color, writable: true)]
+        if account == outlook {
+            choices.append(CalendarChoice(account: account, remoteID: "shared", name: "Shared",
+                                          color: color, writable: false))
         }
-        return (choices, events)
+        return choices
     }
 
-    func add(_ draft: EventDraft, to id: String) {
-        writes.append(id)
+    func events(in calendar: CalendarChoice, interval: DateInterval) -> [AgendaEntry] {
+        reads.append(calendar.id)
+        return [AgendaEntry(id: calendar.id, title: calendar.name, start: interval.start,
+                            end: interval.start.addingTimeInterval(1800), allDay: false, calendar: calendar)]
+    }
+
+    func add(_ draft: EventDraft, to calendar: CalendarChoice) {
+        writes.append(calendar.id)
     }
 }
 
@@ -80,10 +100,10 @@ struct InteractionTests {
     @Test func eventsRespectMidnightBoundaries() {
         let now = Date()
         let interval = DateInterval(start: now, duration: 3600)
-        let choice = CalendarChoice(id: "1", source: "Google", name: "Test",
+        let choice = CalendarChoice(account: google, remoteID: "1", name: "Test",
                                     color: CGColor(gray: 1, alpha: 1), writable: true)
         func appears(_ start: Double, _ end: Double) -> Bool {
-            AgendaEntry(id: 1, title: "Meeting", start: now.addingTimeInterval(start),
+            AgendaEntry(id: "1", title: "Meeting", start: now.addingTimeInterval(start),
                         end: now.addingTimeInterval(end), allDay: false, calendar: choice).overlaps(interval)
         }
         #expect(!appears(-60, 0))
@@ -93,16 +113,24 @@ struct InteractionTests {
         #expect(!appears(3600, 7200))
     }
 
-    @Test @MainActor func deniedCalendarAccessIsPassive() async throws {
+    @Test @MainActor func localTasksNeverPromptForCalendarAccess() async throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let service = FakeCalendarService(.denied)
+        defaults.set(["old-apple-id"], forKey: "calendars")
+        let service = FakeCalendarService()
         let model = Calendars(client: service, defaults: defaults)
-        model.refresh(for: DateInterval(start: Date(), duration: 3600))
-        await model.refreshTask?.value
-        #expect(!model.allowed)
-        #expect(model.entries.isEmpty)
+        let week = DateInterval(start: Date(), duration: 3600)
+        model.refresh(for: week)
+        #expect(model.accounts.isEmpty)
+        #expect(model.selected.isEmpty)
+        #expect(model.refreshTask == nil)
+        model.configure(.google, clientID: "invalid")
+        #expect(model.clientIDs[.google] == nil)
+        model.configure(.google, clientID: googleID)
+        await model.connect(.google, for: week) { _, _ in throw CancellationError() }
+        #expect(model.error == nil)
+        #expect(model.connecting == nil)
         #expect(await service.reads.isEmpty)
         #expect(await service.writes.isEmpty)
         #expect(await service.prompts == 0)
@@ -112,32 +140,63 @@ struct InteractionTests {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let service = FakeCalendarService(.fullAccess)
+        let service = FakeCalendarService()
         let model = Calendars(client: service, defaults: defaults)
         let week = Schedule(now: Date(), calendar: Calendar(identifier: .gregorian)).week
-        model.refresh(for: week)
+        model.configure(.google, clientID: googleID)
+        model.configure(.outlook, clientID: outlookID)
+        for provider in [CalendarProvider.google, .outlook, .google] {
+            await model.connect(provider, for: week) { url, _ in url }
+        }
         await model.refreshTask?.value
+        #expect(model.accounts == [google, outlook])
         #expect(model.choices.count == 3)
         #expect(model.entries.isEmpty)
-        for id in ["g", "s", "e"] { model.select(id, enabled: true, for: week) }
+        #expect(await service.reads.isEmpty)
+
+        let g = google.calendarPrefix + "main"
+        let e = outlook.calendarPrefix + "main"
+        let shared = outlook.calendarPrefix + "shared"
+        for id in [g, shared, e] { model.select(id, enabled: true, for: week) }
         await model.refreshTask?.value
         #expect(model.entries.count == 3)
-        #expect(await service.reads.last == Set(["g", "s", "e"]))
-        #expect(model.writable.map(\.id) == ["g", "e"])
-        model.select("g", enabled: false, for: week)
+        #expect(Set(await service.reads) == Set([g, e, shared]))
+        #expect(model.writable.map(\.id) == [g, e])
+        model.select(g, enabled: false, for: week)
         #expect(model.entries.map(\.title) == ["Work", "Shared"])
         await model.refreshTask?.value
         let reloaded = Calendars(client: service, defaults: defaults)
-        #expect(reloaded.selected == ["e", "s"])
+        #expect(reloaded.accounts == [google, outlook])
+        #expect(reloaded.clientIDs[.google] == googleID)
+        #expect(reloaded.selected == [e, shared])
         let draft = EventDraft(title: "Copy", date: Date(), allDay: false, calendar: .current)
-        for forbidden in ["g", "s", "unknown"] {
+        for forbidden in [g, shared, "unknown"] {
             do {
                 try await model.add(draft, to: forbidden)
                 Issue.record("Unexpected write to \(forbidden)")
             } catch CalendarAccessError.unavailable {}
         }
         #expect(await service.writes.isEmpty)
-        try await model.add(draft, to: "e")
-        #expect(await service.writes == ["e"])
+        try await model.add(draft, to: e)
+        #expect(await service.writes == [e])
+
+        await service.fail(google)
+        model.select(g, enabled: true, for: week)
+        await model.refreshTask?.value
+        #expect(model.accountErrors[google.id] != nil)
+        #expect(model.entries.count == 2)
+        // A week can roll over while the credential is being removed.
+        let nextWeek = DateInterval(start: week.end, duration: week.duration)
+        await service.onDisconnect { model.refresh(for: nextWeek) }
+        await model.disconnect(google, for: week)
+        await model.refreshTask?.value
+        #expect(await service.removed == [google.id])
+        #expect(model.accountErrors.isEmpty)
+        #expect(model.selected == [e, shared])
+        #expect(model.entries.map(\.start) == [nextWeek.start, nextWeek.start])
+        await model.disconnect(outlook, for: nextWeek)
+        #expect(model.entries.isEmpty)
+        #expect(model.writable.isEmpty)
+        #expect(Calendars(client: service, defaults: defaults).accounts.isEmpty)
     }
 }

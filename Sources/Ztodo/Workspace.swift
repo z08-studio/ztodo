@@ -16,7 +16,18 @@ enum Appearance: String, CaseIterable {
     }
 }
 
-enum SettingsPage: Hashable { case general, calendars }
+enum SettingsPage: CaseIterable { case general, calendars, timer }
+
+private extension SectionID {
+    var completedVisibilityKey: String {
+        switch self {
+        case .today: "showCompleted.today"
+        case .week: "showCompleted.week"
+        case .tasks: "showCompleted.tasks"
+        case .list(let id): "showCompleted.list.\(id.uuidString)"
+        }
+    }
+}
 
 enum EditorSheet: Identifiable {
     case list(TaskList?)
@@ -36,24 +47,59 @@ enum EditorSheet: Identifiable {
 
 @MainActor @Observable
 final class Workspace {
-    var planner: Planner { didSet { queueSave() } }
+    var planner: Planner {
+        didSet {
+            timer.removeMissingLinks(in: planner)
+            queueSave()
+        }
+    }
     private(set) var loadError: String?
     private(set) var saveError: String?
     private(set) var schedule: Schedule
     let calendars = Calendars()
-    var section = SectionID.today
-    var selectedTaskID: UUID?
+    let weather = WeatherModel()
+    let timer: CountdownModel
+    private(set) var section = SectionID.today
+    private enum Inspector {
+        case task(PlanID)
+        case fromTasks
+    }
+    private var inspector: Inspector?
+    private(set) var addedEntryID: PlanID?
+    var showingTaskLibrary: Bool {
+        if case .fromTasks = inspector { return true }
+        return false
+    }
+    var selectedEntryID: PlanID? {
+        get {
+            guard case .task(let id) = inspector else { return nil }
+            return id
+        }
+        set { inspector = newValue.map(Inspector.task) }
+    }
+    var selectedTaskID: UUID? {
+        get { selectedEntryID?.taskID }
+        set { selectedEntryID = newValue.map { PlanID(taskID: $0) } }
+    }
+    // A step outside the current list is shown inside its parent task.
+    var selectedRowID: PlanID? {
+        guard let id = selectedEntryID, id.stepID != nil else { return selectedEntryID }
+        if planner.entry(for: id)?.belongs(to: section, schedule: schedule) == true { return id }
+        return PlanID(taskID: id.taskID)
+    }
     var selectedTask: Todo? {
         guard let selectedTaskID else { return nil }
         return planner.items.first { $0.id == selectedTaskID }
     }
     var stepDrafts: [UUID: String] = [:]
     var sheet: EditorSheet?
+    var pendingPlanRemoval: PlanEntry?
     var settingsPage = SettingsPage.general
     var isSearching = false
     var query = ""
     var focusComposer = 0
-    var showCompleted = false
+    private(set) var revealSelection = 0
+    private(set) var showCompleted: Bool
     var notice: String?
     var revealID: UUID?
     var floats: Bool {
@@ -78,26 +124,59 @@ final class Workspace {
     @ObservationIgnored var updateLevel: () -> Void = {}
     @ObservationIgnored var resetWindow: () -> Void = {}
     @ObservationIgnored var showSettings: (SettingsPage) -> Void = { _ in }
+    @ObservationIgnored var showTaskWindow: () -> Void = {}
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored private var dismissNotice: Task<Void, Never>?
     @ObservationIgnored private var dirty = false
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
     let storage: Storage
 
-    init(storage: Storage = Storage(url: URL.applicationSupportDirectory.appending(path: "Ztodo/tasks.json"))) {
+    init(storage: Storage = Storage(url: URL.applicationSupportDirectory.appending(path: "Ztodo/tasks.json")),
+         timer: CountdownModel = CountdownModel(), defaults: UserDefaults = .standard) {
+        self.timer = timer
         self.storage = storage
-        let defaults = UserDefaults.standard
+        self.defaults = defaults
+        showCompleted = defaults.bool(forKey: SectionID.today.completedVisibilityKey)
         floats = defaults.bool(forKey: "floats")
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         let weekday = defaults.integer(forKey: "firstWeekday") == 1 ? 1 : 2
         firstWeekday = weekday
         schedule = Self.makeSchedule(firstWeekday: weekday)
         do {
-            planner = try storage.load()
+            planner = try Self.loadPlanner(from: storage)
+            timer.removeMissingLinks(in: planner)
         } catch {
             planner = Planner()
             loadError = error.localizedDescription
         }
+    }
+
+    var hasInlineTimer: Bool { section == .today && loadError == nil }
+
+    private static func loadPlanner(from storage: Storage) throws -> Planner {
+        // Complete migration before assigning to the observed property so opening a file never queues a save.
+        var result = try storage.load()
+        result.assignMissingListColors()
+        return result
+    }
+
+    var linkedTimerEntries: [PlanEntry] {
+        timer.clock.links.compactMap { planner.entry(for: $0) }
+    }
+
+    func linkTimer(to target: PlanID) {
+        guard target.title(in: planner) != nil else { return }
+        guard timer.canLink(target) else {
+            message(CountdownModel.linkLimitMessage)
+            return
+        }
+        timer.link(target)
+    }
+
+    /// Only an explicit request from an indicator or notification changes the current list.
+    func revealCountdown() {
+        if section != .today && sheet == nil && pendingPlanRemoval == nil { select(.today) }
+        showTaskWindow()
     }
 
     static func makeSchedule(firstWeekday: Int) -> Schedule {
@@ -114,7 +193,7 @@ final class Workspace {
 
     func retryLoad() {
         do {
-            planner = try storage.load()
+            planner = try Self.loadPlanner(from: storage)
             pendingSave?.cancel()
             dirty = false
             loadError = nil
@@ -158,17 +237,55 @@ final class Workspace {
 
     func select(_ next: SectionID) {
         section = next
-        selectedTaskID = nil
+        inspector = nil
+        addedEntryID = nil
         notice = nil
         isSearching = false
         query = ""
-        showCompleted = false
+        showCompleted = defaults.bool(forKey: next.completedVisibilityKey)
+    }
+
+    func toggleTaskLibrary() {
+        guard section == .today || section == .week else { return }
+        inspector = showingTaskLibrary ? nil : .fromTasks
+    }
+
+    func showTaskInLibrary(_ id: UUID) {
+        reveal(PlanID(taskID: id), in: .tasks)
+    }
+
+    func showTimerLink(_ id: PlanID) {
+        guard timer.clock.links.contains(id), let entry = planner.entry(for: id) else { return }
+        let inToday = entry.belongs(to: .today, schedule: schedule)
+            || entry.task.belongs(to: .today, schedule: schedule)
+        reveal(id, in: inToday ? .today : .tasks)
+    }
+
+    private func reveal(_ id: PlanID, in destination: SectionID) {
+        select(destination)
+        selectedEntryID = id
+        // Reveal the actual list row (sometimes a step's parent) without changing the saved preference.
+        if let row = selectedRowID, planner.entry(for: row)?.isDone == true { showCompleted = true }
+        // Repeated clicks must scroll back even when the same item is still selected.
+        revealSelection += 1
     }
 
     func newTask() {
         isSearching = false
         query = ""
         focusComposer += 1
+    }
+
+    func toggleCompletedVisibility() {
+        showCompleted.toggle()
+        defaults.set(showCompleted, forKey: section.completedVisibilityKey)
+        if !showCompleted, let id = selectedRowID, planner.entry(for: id)?.isDone == true { selectedTaskID = nil }
+    }
+
+    func removeList(_ id: UUID) {
+        planner.removeList(id)
+        defaults.removeObject(forKey: SectionID.list(id).completedVisibilityKey)
+        if section == .list(id) { select(.tasks) }
     }
 
     func message(_ text: String, reveal: UUID? = nil) {
@@ -182,11 +299,148 @@ final class Workspace {
     }
 
     func checkVisibility(_ id: UUID) {
-        guard let item = planner.items.first(where: { $0.id == id }),
-              !item.belongs(to: section, schedule: schedule) else { return }
-        // A date or step edit can move the task out of the current list mid-edit.
-        // Keep its inspector available until the user closes it or changes selection.
+        guard let item = planner.items.first(where: { $0.id == id }) else { return }
+        if let selectedEntryID, selectedEntryID.taskID == id, selectedEntryID.stepID != nil {
+            if let entry = planner.entry(for: selectedEntryID) {
+                if entry.belongs(to: section, schedule: schedule) { return }
+            } else {
+                selectedTaskID = id
+            }
+        }
+        guard !item.belongs(to: section, schedule: schedule) else { return }
+        // Keep the inspector available when a date edit moves its row out of the current list.
         message("Saved in \(title(for: item.listID.map(SectionID.list) ?? .tasks)).", reveal: item.id)
+    }
+
+    @discardableResult
+    func createTask(_ title: String, on day: Day?) -> PlanID {
+        var item = Todo(title, listID: section.listID, day: day)
+        if section == .week && day == nil { item.setAddedToWeek(true, in: schedule) }
+        planner.items.insert(item, at: 0)
+        checkVisibility(item.id)
+        let id = PlanID(taskID: item.id)
+        addedEntryID = id
+        return id
+    }
+
+    private func edit(_ id: PlanID, task: (inout Todo) -> Void, step: (inout Step) -> Void) {
+        guard let index = planner.items.firstIndex(where: { $0.id == id.taskID }) else { return }
+        if let stepID = id.stepID {
+            guard let i = planner.items[index].steps.firstIndex(where: { $0.id == stepID }) else { return }
+            step(&planner.items[index].steps[i])
+        } else {
+            task(&planner.items[index])
+        }
+        if addedEntryID == id { addedEntryID = nil }
+        // The library keeps the original item visible even when only a step is planned.
+        if !showingTaskLibrary { checkVisibility(id.taskID) }
+    }
+
+    func plan(_ id: PlanID, on day: Day?) {
+        // "No date" in details and the plan shortcuts must protect the same data.
+        if day == nil, let entry = planner.entry(for: id),
+           entry.step?.time != nil || (entry.step == nil && entry.task.rule != .never) {
+            pendingPlanRemoval = entry
+            return
+        }
+        applyPlan(id, on: day)
+    }
+
+    private func applyPlan(_ id: PlanID, on day: Day?) {
+        edit(id) { task in
+            if task.rule != .never && day == nil { message("Removed date and repeat schedule.") }
+            task.schedule(on: day)
+        } step: {
+            $0.schedule(on: day, in: schedule.calendar)
+        }
+    }
+
+    func setWeek(_ id: PlanID, added: Bool) {
+        guard let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone,
+              entry.weekDay(in: schedule) == nil else { return }
+        edit(id) { $0.setAddedToWeek(added, in: schedule) } step: {
+            $0.setAddedToWeek(added, in: schedule)
+        }
+    }
+
+    private func addToPlan(_ id: PlanID, in destination: SectionID) {
+        switch destination {
+        case .today: plan(id, on: schedule.today)
+        case .week: setWeek(id, added: true)
+        case .tasks, .list: return
+        }
+    }
+
+    func togglePlan(_ id: PlanID, in destination: SectionID) {
+        guard destination == .today || destination == .week,
+              let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone else { return }
+        if !entry.belongs(to: destination, schedule: schedule) {
+            addToPlan(id, in: destination)
+        } else if entry.weekDay(in: schedule) == nil {
+            // An Any day pin can coexist with a date outside this week.
+            setWeek(id, added: false)
+        } else {
+            // Today's date supplies both memberships. Clear them together.
+            plan(id, on: nil)
+        }
+    }
+
+    func confirmPlanRemoval(_ entry: PlanEntry) {
+        pendingPlanRemoval = nil
+        guard planner.entry(for: entry.id) == entry else { return }
+        applyPlan(entry.id, on: nil)
+    }
+
+    func addExisting(_ id: PlanID) {
+        guard section == .today || section == .week,
+              let entry = planner.entry(for: id), !entry.task.isDone, !entry.isDone,
+              !entry.belongs(to: section, schedule: schedule) else { return }
+        addToPlan(id, in: section)
+        isSearching = false
+        query = ""
+        addedEntryID = id
+    }
+
+    func moveWeekEntry(_ id: PlanID, to day: Day?) -> Bool {
+        guard let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone,
+              entry.belongs(to: .week, schedule: schedule), entry.weekDay(in: schedule) != day else { return false }
+        if let day {
+            guard schedule.includes(day, in: .week) else { return false }
+            plan(id, on: day)
+        } else {
+            if entry.step == nil && entry.task.rule != .never {
+                message("Repeating tasks need a date. Turn off Repeat to move to Any day.")
+                return false
+            }
+            if entry.step?.time != nil {
+                message("Clear the step’s execution time to move it to Any day.")
+                return false
+            }
+            edit(id) {
+                $0.schedule(on: nil)
+                $0.setAddedToWeek(true, in: schedule)
+            } step: {
+                $0.schedule(on: nil, in: schedule.calendar)
+                $0.setAddedToWeek(true, in: schedule)
+            }
+        }
+        return true
+    }
+
+    func toggleStar(_ id: UUID) {
+        guard let index = planner.items.firstIndex(where: { $0.id == id }), !planner.items[index].isDone else { return }
+        planner.items[index].isStarred.toggle()
+    }
+
+    func toggle(_ entry: PlanEntry) {
+        guard let step = entry.step else { return toggle(entry.task) }
+        guard let taskIndex = planner.items.firstIndex(where: { $0.id == entry.task.id }),
+              let stepIndex = planner.items[taskIndex].steps.firstIndex(where: { $0.id == step.id }) else { return }
+        if planner.items[taskIndex].isDone {
+            message("Reopen the task to change its steps.", reveal: entry.task.id)
+            return
+        }
+        planner.items[taskIndex].steps[stepIndex].isDone.toggle()
     }
 
     func deleteTask(_ id: UUID) {

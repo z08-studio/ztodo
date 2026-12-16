@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let workspace = Workspace()
     private var main: NSWindow!
     private var settings: NSWindow?
+    private var timerIntegration: TimerIntegration!
     private var resetAfterFullScreen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -25,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         workspace.updateLevel = { [weak self] in self?.updateLevel() }
         workspace.resetWindow = { [weak self] in self?.resetWindow() }
         workspace.showSettings = { [weak self] page in self?.showSettings(page) }
+        workspace.showTaskWindow = { [weak self] in self?.showMain() }
+        timerIntegration = TimerIntegration(workspace: workspace)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(timerWake),
+                                                           name: NSWorkspace.didWakeNotification, object: nil)
         buildMenu()
 
         let display = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -53,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentView = host
         window.contentMinSize = WindowLayout.minimum
         addAccessory(BrandTitle(), side: .left, width: 125)
-        addAccessory(TitleControls(workspace: workspace), side: .right, width: 94)
+        addAccessory(TitleControls(workspace: workspace), side: .right, width: 198)
         window.setContentSize(size)
         center(in: screen)
         window.setFrameAutosaveName("ZtodoMain")
@@ -76,6 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate()
         main.makeKeyAndOrderFront(nil)
     }
+
+    @objc private func timerWake() { workspace.timer.synchronize() }
+
+    func applicationWillTerminate(_ notification: Notification) { timerIntegration.terminate() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if main.attachedSheet == nil { showMain() }
@@ -108,10 +117,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) { updateLevel() }
-    func windowWillEnterFullScreen(_ notification: Notification) { main.level = .normal }
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        if notification.object as? NSWindow === main { main.level = .normal }
+    }
     func windowDidExitFullScreen(_ notification: Notification) {
         updateLevel()
-        if resetAfterFullScreen {
+        if notification.object as? NSWindow === main && resetAfterFullScreen {
             resetAfterFullScreen = false
             resetWindow()
         }
@@ -121,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard main != nil else { return }
         updateLevel()
         workspace.refreshDay()
-        workspace.calendars.refresh(for: workspace.schedule.week)
+        workspace.calendars.refresh(for: workspace.schedule.week, ifOlderThan: 30)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -129,7 +140,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         workspace.flush()
     }
 
-    func windowWillClose(_ notification: Notification) { workspace.flush() }
+    func windowWillClose(_ notification: Notification) {
+        workspace.flush()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !workspace.flush() else { return .terminateNow }
         let alert = NSAlert()
@@ -143,17 +156,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showSettings(_ page: SettingsPage) {
         workspace.settingsPage = page
         if settings == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 420),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
             window.title = "Ztodo Settings"
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.tabbingMode = .disallowed
             window.isReleasedWhenClosed = false
             window.backgroundColor = Ink.window
-            window.contentView = NSHostingView(rootView: SettingsView(workspace: workspace))
+            let host = NSHostingView(rootView: SettingsView(workspace: workspace))
+            host.sizingOptions = []
+            window.contentView = host
+            window.contentMinSize = NSSize(width: 720, height: 480)
             window.delegate = self
             window.center()
+            window.setFrameAutosaveName("ZtodoSettings")
             settings = window
         }
         main.level = .normal
+        if let settings, settings.isMiniaturized { settings.deminiaturize(nil) }
         settings?.makeKeyAndOrderFront(nil)
     }
 

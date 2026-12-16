@@ -1,4 +1,3 @@
-import EventKit
 import SwiftUI
 import ZtodoCore
 
@@ -29,51 +28,59 @@ struct WorkspaceView: View {
                 }
                 GeometryReader { proxy in
                     let task = workspace.selectedTask
+                    let hasInspector = workspace.showingTaskLibrary || task != nil
                     let columns = WorkspaceColumns(width: proxy.size.width, collapsed: collapsed,
-                                                   sidebar: width, panel: task == nil ? nil : panelWidth)
+                                                   sidebar: width, panel: hasInspector ? panelWidth : nil)
+                    let gap: CGFloat = columns.panel >= 340 ? 10 : 4
+                    let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
                     HStack(spacing: 0) {
                         Sidebar(workspace: workspace, collapsed: $collapsed, compact: columns.sidebar < 176)
+                            .padding(.trailing, collapsed ? 6 : columns.sidebar < 176 ? 8 : 12)
                             .frame(width: columns.sidebar)
-                            .background(Ink.sidebar)
-                        TaskBoard(workspace: workspace, compact: columns.board < 310)
+                        TaskBoard(workspace: workspace, width: columns.board, height: proxy.size.height)
                             .frame(width: columns.board)
-                        if let task {
-                            TaskPanel(workspace: workspace, task: task)
-                                .id(task.id)
-                                .frame(width: columns.panel)
-                                .background(Ink.raised)
+                            .frame(maxHeight: .infinity)
+                            .background(Ink.paper)
+                            .clipShape(shape)
+                            .shadow(color: Ink.shadow.opacity(0.09), radius: 8, y: 3)
+                        if hasInspector {
+                            Group {
+                                if workspace.showingTaskLibrary {
+                                    TaskLibraryPanel(workspace: workspace)
+                                } else if let task {
+                                    TaskPanel(workspace: workspace, task: task)
+                                        .id(task.id)
+                                }
+                            }
+                            .frame(maxHeight: .infinity)
+                            .background(InspectorSurface())
+                            .clipShape(shape)
+                            .overlay { shape.strokeBorder(Ink.highlight.opacity(0.44)).allowsHitTesting(false) }
+                            .padding(.leading, gap)
+                            .frame(width: columns.panel)
                         }
                     }
                     .frame(maxHeight: .infinity)
-                    .background(Ink.paper)
                     .overlay(alignment: .leading) {
-                        if collapsed || columns.sidebarLimits.lowerBound == columns.sidebarLimits.upperBound {
-                            Rectangle().fill(Ink.border).frame(width: 1).offset(x: columns.sidebar - 1)
-                        } else {
+                        if !collapsed && columns.sidebarLimits.lowerBound < columns.sidebarLimits.upperBound {
                             ColumnDivider(preference: $width, current: columns.sidebar,
                                           limits: columns.sidebarLimits, reset: 224, trailing: false)
-                                .offset(x: columns.sidebar - 4)
+                                .offset(x: columns.sidebar - 10)
                         }
                     }
                     .overlay(alignment: .trailing) {
-                        if task != nil {
-                            if columns.panelLimits.lowerBound == columns.panelLimits.upperBound {
-                                Rectangle().fill(Ink.border).frame(width: 1).offset(x: -columns.panel)
-                            } else {
-                                ColumnDivider(preference: $panelWidth, current: columns.panel,
-                                              limits: columns.panelLimits, reset: 0, trailing: true)
-                                    .offset(x: 4 - columns.panel)
-                            }
+                        if hasInspector && columns.panelLimits.lowerBound < columns.panelLimits.upperBound {
+                            ColumnDivider(preference: $panelWidth, current: columns.panel,
+                                          limits: columns.panelLimits, reset: 0, trailing: true)
+                                .offset(x: 4 + gap / 2 - columns.panel)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border) }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 16)
-        .background(Color(nsColor: Ink.window))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .background(WorkspaceBackdrop())
         .foregroundStyle(Ink.text)
         .tint(Ink.blue)
         .sheet(item: $workspace.sheet) { sheet in
@@ -81,10 +88,11 @@ struct WorkspaceView: View {
         }
         .onAppear { workspace.calendars.refresh(for: workspace.schedule.week) }
         .onChange(of: workspace.schedule) { _, schedule in workspace.calendars.refresh(for: schedule.week) }
-        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { _ in
-                workspace.calendars.refresh(for: workspace.schedule.week)
+        .onReceive(Timer.publish(every: 300, on: .main, in: .common).autoconnect()) { _ in
+            if NSApp.isActive && !workspace.calendars.selected.isEmpty {
+                workspace.calendars.refresh(for: workspace.schedule.week, ifOlderThan: 60)
             }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in workspace.refreshDay() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in workspace.refreshDay() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
@@ -132,9 +140,10 @@ private struct ColumnDivider: View {
     @State private var hovering = false
 
     var body: some View {
-        Rectangle().fill(hovering || initial != nil ? Ink.blue : Ink.border)
-            .frame(width: 1)
+        Capsule().fill(hovering || initial != nil ? Ink.blue : Ink.secondary.opacity(0.22))
+            .frame(width: 2, height: 34)
             .frame(width: 8)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { inside in
                 guard hovering != inside else { return }
@@ -159,37 +168,47 @@ private struct Sidebar: View {
     @Binding var collapsed: Bool
     let compact: Bool
 
+    private var calendarHint: String {
+        workspace.calendars.accountErrors.isEmpty
+            ? "Manage calendars" : "Some calendars couldn’t refresh · Open Calendar settings"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                IconButton(collapsed ? "chevron.right" : "chevron.left", collapsed ? "Show lists" : "Collapse lists") {
+                if !collapsed {
+                    heading("Planner")
+                    Spacer(minLength: 0)
+                }
+                IconButton("sidebar.left", collapsed ? "Show lists" : "Collapse lists") {
                     collapsed.toggle()
                 }
-                if !collapsed {
-                    Text("Lists").font(.system(size: 13, weight: .semibold))
-                    Spacer(minLength: 0)
-                    IconButton("plus", "New list (⇧⌘N)") { workspace.sheet = .list(nil) }
-                }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 44)
-            Rule()
+            .padding(.horizontal, collapsed ? 0 : 9)
+            .frame(height: 42)
             ScrollView {
                 VStack(spacing: 3) {
-                    row(.today, "sun.max")
-                    row(.week, "calendar")
-                    row(.tasks, "tray")
-                    Rule().padding(.vertical, 8)
+                    row(.today, "sun.max.fill", Ink.sun)
+                    row(.week, "calendar", Ink.violet)
+                    row(.tasks, "tray.fill", Ink.blue)
+                    HStack(spacing: 4) {
+                        if !collapsed {
+                            heading("Lists")
+                            Spacer(minLength: 0)
+                        }
+                        IconButton("plus", "New list (⇧⌘N)") { workspace.sheet = .list(nil) }
+                    }
+                    .padding(.horizontal, collapsed ? 0 : 9)
+                    .padding(.top, collapsed ? 4 : 17)
+                    .padding(.bottom, 4)
                     ForEach(workspace.planner.lists) { list in
-                        row(.list(list.id), "list.bullet")
+                        row(.list(list.id), "circle.fill", list.tint.swatch)
                             .contextMenu {
-                                Button("Rename List…") { workspace.sheet = .list(list) }
+                                Button("Edit List…") { workspace.sheet = .list(list) }
                                 Button("Delete List…", role: .destructive) { workspace.sheet = .removeList(list) }
                             }
                     }
-                    if collapsed {
-                        IconButton("plus", "New list") { workspace.sheet = .list(nil) }
-                    } else if workspace.planner.lists.isEmpty {
+                    if !collapsed && workspace.planner.lists.isEmpty {
                         Button { workspace.sheet = .list(nil) } label: {
                             Label("New list", systemImage: "plus")
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,89 +217,138 @@ private struct Sidebar: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Ink.muted)
+                        .foregroundStyle(Ink.secondary)
                     }
                 }
-                .padding(.horizontal, collapsed ? 5 : 8)
-                .padding(.vertical, 9)
+                .padding(.vertical, 3)
             }
-            Rule()
             Button { workspace.showSettings(.calendars) } label: {
                 HStack(spacing: compact ? 5 : 8) {
-                    Image(systemName: "calendar.badge.clock").frame(width: 17)
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Ink.danger).frame(width: 18)
                     if !collapsed {
                         Text("Calendars").lineLimit(1).minimumScaleFactor(0.9)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if !workspace.calendars.enabled.isEmpty {
+                        if !workspace.calendars.accountErrors.isEmpty {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.danger)
+                        } else if !workspace.calendars.enabled.isEmpty {
                             Text("\(workspace.calendars.enabled.count)").monospacedDigit()
                         } else {
                             Image(systemName: "chevron.right").font(.caption2)
                         }
                     }
                 }
-                .padding(.horizontal, collapsed ? 0 : compact ? 14 : 18)
+                .padding(.horizontal, collapsed ? 0 : compact ? 9 : 13)
                 .frame(maxWidth: .infinity)
-                .frame(height: 42)
+                .frame(height: 38)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Manage calendars")
-            .accessibilityLabel("Manage calendars")
+            .actionHint(calendarHint)
+            .accessibilityLabel(calendarHint)
             .foregroundStyle(Ink.secondary)
+            .glassControl(radius: 19)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
         }
-        .font(.system(size: 12.5, weight: .medium))
+        .font(.system(size: 13, weight: .medium))
     }
 
-    private func row(_ section: SectionID, _ icon: String) -> some View {
-        let count = workspace.planner.items.filter {
-            !$0.isDone && $0.belongs(to: section, schedule: workspace.schedule)
-        }.count
-        return NavRow(title: workspace.title(for: section), icon: icon, count: count, collapsed: collapsed,
-                      compact: compact, selected: workspace.section == section) { workspace.select(section) }
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Ink.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ section: SectionID, _ icon: String, _ tint: Color) -> some View {
+        let open = workspace.planner.entries(in: section, schedule: workspace.schedule).filter { !$0.isDone }
+        let steps = open.count { $0.step != nil }
+        let tasks = open.count - steps
+        let summary = switch section {
+        case .tasks: "All tasks across lists"
+        case .today, .week: "\(tasks) open \(tasks == 1 ? "task" : "tasks"), \(steps) open \(steps == 1 ? "step" : "steps")"
+        case .list: "\(tasks) open \(tasks == 1 ? "task" : "tasks")"
+        }
+        let shortcut: String? = switch section {
+        case .today: "⌘1"
+        case .week: "⌘2"
+        case .tasks: "⌘3"
+        case .list: nil
+        }
+        return NavRow(title: workspace.title(for: section), icon: icon, tint: tint, isList: section.listID != nil,
+                      count: open.count, summary: summary, shortcut: shortcut,
+                      collapsed: collapsed, compact: compact, selected: workspace.section == section) {
+            workspace.select(section)
+        }
     }
 }
 
-private struct NavRow: View {
+struct NavRow: View {
     let title: String
     let icon: String
-    let count: Int
-    let collapsed: Bool
-    let compact: Bool
+    let tint: Color
+    var isList = false
+    var count: Int?
+    let summary: String
+    var shortcut: String?
+    var collapsed = false
+    var compact = false
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: compact ? 5 : 8) {
-                Image(systemName: icon).frame(width: 17)
+            HStack(spacing: compact ? 4 : 10) {
+                if collapsed && isList {
+                    Text(title.prefix(1))
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .frame(width: 23, height: 23)
+                        .background(tint.opacity(0.18), in: Circle())
+                        .overlay(alignment: .bottomTrailing) {
+                            ListMarker(color: tint, size: 7)
+                                .overlay { Circle().stroke(Ink.paper, lineWidth: 1) }
+                        }
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: isList ? 10 : 16, weight: .medium))
+                        .foregroundStyle(tint)
+                        .frame(width: 19)
+                }
                 if !collapsed {
                     Text(title).lineLimit(1)
+                        .font(.system(size: compact ? 12.5 : 13.5, weight: selected ? .semibold : .medium))
                         .minimumScaleFactor(0.9)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if count > 0 {
-                        Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    if let count, count > 0 {
+                        Text("\(count)").font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(selected ? Ink.text : Ink.secondary)
+                            .padding(.horizontal, compact ? 3 : 5).frame(minWidth: 20, minHeight: 20)
+                            .background(selected ? tint.opacity(0.17) : .clear, in: Capsule())
                             .fixedSize()
-                            .foregroundStyle(selected ? Ink.blue : Ink.muted)
                     }
                 }
             }
             .padding(.horizontal, collapsed ? 0 : compact ? 6 : 10)
             .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
-            .frame(height: 34)
-            .foregroundStyle(selected ? Ink.blue : Ink.secondary)
-            .background(selected ? Ink.soft.opacity(0.7) : hover ? Ink.border.opacity(0.4) : .clear,
-                        in: RoundedRectangle(cornerRadius: 5))
-            .overlay(alignment: .leading) {
-                if selected { Rectangle().fill(Ink.blue).frame(width: 2).padding(.vertical, 7) }
+            .frame(height: isList ? 34 : 38)
+            .foregroundStyle(selected ? Ink.text : Ink.secondary)
+            .background {
+                if selected {
+                    Color.clear.glassControl(radius: 13)
+                } else if hover {
+                    RoundedRectangle(cornerRadius: 12).fill(Ink.paper.opacity(0.4))
+                }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help(title)
+        .actionHint((shortcut.map { "\(title) (\($0))" } ?? title) + " · " + summary)
         .accessibilityLabel(title)
-        .accessibilityValue("\(count) open")
+        .accessibilityValue(count.map { "\($0) open" } ?? "")
+        .accessibilityHint(summary)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

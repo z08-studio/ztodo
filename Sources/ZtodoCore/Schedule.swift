@@ -1,7 +1,6 @@
 import Foundation
 
-// A task is assigned to a civil day even if the user changes time zones.
-// A step, in contrast, has a specific instant.
+// Date-only plans stay on their civil day. Timed steps follow their instant.
 public struct Day: Equatable, Hashable, Comparable, Codable, Sendable {
     public let year: Int
     public let month: Int
@@ -45,34 +44,23 @@ public enum RepeatRule: String, Codable, CaseIterable, Sendable {
     case monthly = "Monthly"
     case yearly = "Yearly"
 
-    /// Advance from the original cadence, skipping missed occurrences on late completion.
-    func next(after scheduled: Day, completed: Day, anchor: Day, in calendar: Calendar) -> Day? {
-        let boundary = max(scheduled, completed)
-        let start = boundary.start(in: calendar)
+    // Legacy tasks only store a frequency and the original date of the series.
+    func recurrence(anchoredAt anchor: Day, in calendar: Calendar) -> Recurrence? {
         switch self {
-        case .never:
-            return nil
-        case .daily, .weekdays:
-            var date = start
-            repeat {
-                date = calendar.date(byAdding: .day, value: 1, to: date)!
-            } while self == .weekdays && [1, 7].contains(calendar.component(.weekday, from: date))
-            return Day(date, in: calendar)
+        case .never: return nil
+        case .daily: return Recurrence(.daily)
+        case .weekdays: return Recurrence(.weekdays)
         case .weekly:
-            let weekday = calendar.component(.weekday, from: scheduled.start(in: calendar))
-            let gap = (weekday - calendar.component(.weekday, from: start) + 6) % 7 + 1
-            return Day(calendar.date(byAdding: .day, value: gap, to: start)!, in: calendar)
-        case .monthly, .yearly:
-            // Always derive from the anchor so February never moves a 31st or leap-day series.
-            let unit: Calendar.Component = self == .monthly ? .month : .year
-            let origin = anchor.start(in: calendar)
-            var n = max(1, calendar.dateComponents([unit], from: origin, to: start).value(for: unit) ?? 1)
-            while let date = calendar.date(byAdding: unit, value: n, to: origin) {
-                if date > start { return Day(date, in: calendar) }
-                n += 1
-            }
-            return nil
+            let weekday = calendar.component(.weekday, from: anchor.start(in: calendar))
+            return Recurrence(.weekly(days: [weekday], weekStart: calendar.firstWeekday))
+        case .monthly: return Recurrence(.monthlyDay(anchor.day))
+        case .yearly: return Recurrence(.yearly(month: anchor.month, day: anchor.day))
         }
+    }
+
+    func next(after scheduled: Day, completed: Day, anchor: Day, in calendar: Calendar) -> Day? {
+        recurrence(anchoredAt: anchor, in: calendar)?
+            .next(after: scheduled, completed: completed, anchor: anchor, in: calendar)
     }
 }
 
@@ -103,8 +91,8 @@ public struct Schedule: Sendable, Equatable {
 
     public func defaultDay(in section: SectionID) -> Day? {
         switch section {
-        case .today, .week: today
-        case .tasks, .list: nil
+        case .today: today
+        case .week, .tasks, .list: nil
         }
     }
 }

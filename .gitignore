@@ -4,4 +4,6 @@
 *.app/
 *.xcuserstate
 xcuserdata/
+# Local design review and its screenshots
+/design-qa.md
 output/

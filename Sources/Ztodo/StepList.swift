@@ -6,7 +6,7 @@ struct StepDestination: Equatable {
     let after: Bool
 }
 
-// A drag belongs to the selected task. Row heights include optional notes and times.
+// A drag belongs to the selected task. Row heights include wrapped titles and expanded notes.
 struct StepDrag {
     let taskID: UUID
     let stepID: UUID
@@ -36,25 +36,52 @@ private struct StepFrames: PreferenceKey {
 }
 
 struct StepList: View {
+    static let handleWidth: CGFloat = 16
     let workspace: Workspace
     @Binding var item: Todo
     @GestureState private var drag: StepDrag?
+    @State private var hovered: UUID?
     @State private var frames: [UUID: CGRect] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let destination = drag?.destination(in: item, frames: frames)
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach(item.steps) { step in
-                HStack(alignment: .top, spacing: 5) {
-                    handle(for: step).padding(.top, 3)
+                let selected = workspace.selectedEntryID?.stepID == step.id
+                HStack(alignment: .top, spacing: 0) {
+                    if item.steps.count > 1 {
+                        handle(for: step)
+                    } else {
+                        Color.clear.frame(width: Self.handleWidth, height: 40)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     StepRow(workspace: workspace, item: $item, step: binding(for: step))
+                }
+                .padding(.trailing, 8)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside { hovered = step.id }
+                    else if hovered == step.id { hovered = nil }
                 }
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(key: StepFrames.self, value: [step.id: proxy.frame(in: .named(item.id))])
                     }
                 }
+                .background {
+                    if selected || hovered == step.id {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(selected ? Ink.soft : Ink.sidebar)
+                            .padding(2)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    Rule().padding(.leading, Self.handleWidth + 25).padding(.trailing, 12)
+                        .allowsHitTesting(false)
+                }
+                .id(step.id)
                 .opacity(drag?.stepID == step.id ? 0.45 : 1)
                 .overlay(alignment: destination?.after == true ? .bottom : .top) {
                     if destination?.target == step.id {
@@ -67,7 +94,7 @@ struct StepList: View {
         .onPreferenceChange(StepFrames.self) { frames = $0 }
         .overlay(alignment: .topLeading) {
             if let drag, let step = item.steps.first(where: { $0.id == drag.stepID }) {
-                Label(step.title, systemImage: "line.3.horizontal")
+                Label(step.title, systemImage: "circle.grid.2x3.fill")
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .foregroundStyle(Ink.blue)
@@ -80,12 +107,12 @@ struct StepList: View {
     }
 
     private func handle(for step: Step) -> some View {
-        Image(systemName: "line.3.horizontal")
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Ink.muted)
-            .frame(width: 20, height: 24)
+        Image(systemName: "circle.grid.2x3.fill")
+            .font(.system(size: 9))
+            .foregroundStyle(hovered == step.id || drag?.stepID == step.id ? Ink.muted : .clear)
+            .frame(width: Self.handleWidth, height: 40)
             .contentShape(Rectangle())
-            .help("Drag to reorder")
+            .actionHint("Drag to reorder steps")
             .accessibilityLabel("Drag to reorder \(step.title)")
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(item.id))
                 .updating($drag) { value, state, _ in

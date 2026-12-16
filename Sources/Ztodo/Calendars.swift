@@ -1,7 +1,6 @@
-import AppKit
-import EventKit
+import CoreGraphics
+import Foundation
 import Observation
-import ZtodoCore
 
 struct EventDraft: Identifiable, Sendable {
     let id = UUID()
@@ -9,27 +8,30 @@ struct EventDraft: Identifiable, Sendable {
     let start: Date
     let end: Date
     let allDay: Bool
+    let timeZone: TimeZone
 
     init(title: String, date: Date, allDay: Bool, calendar: Calendar) {
         self.title = title
         self.allDay = allDay
+        timeZone = calendar.timeZone
         start = allDay ? calendar.startOfDay(for: date) : date
         end = calendar.date(byAdding: allDay ? .day : .minute, value: allDay ? 1 : 30, to: start)!
     }
 }
 
 struct CalendarChoice: Identifiable, Sendable {
-    let id: String
-    let source: String
+    let account: CalendarAccount
+    let remoteID: String
     let name: String
     let color: CGColor
     let writable: Bool
 
-    var label: String { "\(source) · \(name)" }
+    var id: String { account.calendarPrefix + remoteID }
+    var label: String { "\(account.provider.title) · \(account.name) · \(name)" }
 }
 
 struct AgendaEntry: Identifiable, Sendable {
-    let id: Int
+    let id: String
     let title: String
     let start: Date
     let end: Date
@@ -42,71 +44,50 @@ struct AgendaEntry: Identifiable, Sendable {
 }
 
 protocol CalendarService: Sendable {
-    var authorization: EKAuthorizationStatus { get }
-    func request() async throws -> Bool
-    func snapshot(ids: Set<String>, interval: DateInterval) async -> ([CalendarChoice], [AgendaEntry])
-    func add(_ draft: EventDraft, to id: String) async throws
+    func connect(_ login: CalendarLogin, callback: URL) async throws -> CalendarAccount
+    func disconnect(_ account: CalendarAccount) async throws
+    func calendars(for account: CalendarAccount) async throws -> [CalendarChoice]
+    func events(in calendar: CalendarChoice, interval: DateInterval) async throws -> [AgendaEntry]
+    func add(_ draft: EventDraft, to calendar: CalendarChoice) async throws
 }
 
-// Keep EventKit objects on one actor. Only the current week's display data leaves it.
-private actor CalendarClient: CalendarService {
-    private lazy var store = EKEventStore()
-    nonisolated var authorization: EKAuthorizationStatus { EKEventStore.authorizationStatus(for: .event) }
+private struct CalendarSnapshot: Sendable {
+    var choices = [CalendarChoice]()
+    var entries = [AgendaEntry]()
+    var errors = [String: String]()
 
-    func request() async throws -> Bool {
-        guard Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil else {
-            throw CalendarAccessError.missingBundle
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            store.requestFullAccessToEvents { granted, error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume(returning: granted) }
+    static func load(_ accounts: [CalendarAccount], from client: any CalendarService,
+                     selected: Set<String>, interval: DateInterval) async -> Self {
+        await withTaskGroup(of: Self.self) { group in
+            for account in accounts {
+                group.addTask {
+                    var result = Self()
+                    do {
+                        result.choices = try await client.calendars(for: account)
+                        for choice in result.choices where selected.contains(choice.id) {
+                            try Task.checkCancellation()
+                            do {
+                                let events = try await client.events(in: choice, interval: interval)
+                                result.entries += events.filter { $0.overlaps(interval) }
+                            } catch {
+                                result.errors[account.id] = "\(choice.name) · \(error.localizedDescription)"
+                            }
+                        }
+                    } catch {
+                        result.errors[account.id] = error.localizedDescription
+                    }
+                    return result
+                }
             }
-        }
-    }
-
-    func snapshot(ids: Set<String>, interval: DateInterval) -> ([CalendarChoice], [AgendaEntry]) {
-        guard authorization == .fullAccess else { return ([], []) }
-        let calendars = store.calendars(for: .event)
-        let choices = calendars.map {
-            CalendarChoice(id: $0.calendarIdentifier, source: $0.source.title, name: $0.title,
-                           color: $0.cgColor ?? CGColor(gray: 0.5, alpha: 1), writable: $0.allowsContentModifications)
-        }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
-        let selected = calendars.filter { ids.contains($0.calendarIdentifier) }
-        guard !selected.isEmpty else { return (choices, []) }
-        let predicate = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: selected)
-        let events = store.events(matching: predicate)
-            .filter { $0.status != .canceled && $0.startDate <= $0.endDate }
-            .sorted { $0.startDate < $1.startDate }
-        let entries = events.enumerated().compactMap { index, event -> AgendaEntry? in
-            guard let choice = choices.first(where: { $0.id == event.calendar.calendarIdentifier }) else { return nil }
-            return AgendaEntry(id: index, title: event.title ?? "Untitled event", start: event.startDate,
-                               end: event.endDate, allDay: event.isAllDay, calendar: choice)
-        }
-        return (choices, entries.filter { $0.overlaps(interval) })
-    }
-
-    func add(_ draft: EventDraft, to id: String) throws {
-        guard authorization == .fullAccess,
-              let calendar = store.calendar(withIdentifier: id), calendar.allowsContentModifications else {
-            throw CalendarAccessError.unavailable
-        }
-        let event = EKEvent(eventStore: store)
-        event.title = draft.title
-        event.calendar = calendar
-        event.isAllDay = draft.allDay
-        event.startDate = draft.start
-        event.endDate = draft.end
-        try store.save(event, span: .thisEvent, commit: true)
-    }
-}
-
-enum CalendarAccessError: LocalizedError {
-    case missingBundle, unavailable
-    var errorDescription: String? {
-        switch self {
-        case .missingBundle: "Open the packaged Ztodo.app to grant calendar access."
-        case .unavailable: "This calendar is no longer writable. Choose another calendar in Settings."
+            var snapshot = Self()
+            for await result in group {
+                snapshot.choices += result.choices
+                snapshot.entries += result.entries
+                snapshot.errors.merge(result.errors) { _, new in new }
+            }
+            snapshot.choices.sort { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+            snapshot.entries.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+            return snapshot
         }
     }
 }
@@ -115,70 +96,121 @@ enum CalendarAccessError: LocalizedError {
 final class Calendars {
     private let client: any CalendarService
     private let defaults: UserDefaults
-    private(set) var authorization: EKAuthorizationStatus
+    private(set) var accounts: [CalendarAccount]
     private(set) var choices = [CalendarChoice]()
     private(set) var entries = [AgendaEntry]()
     private(set) var selected: Set<String>
-    private(set) var prompting = false
+    private(set) var connecting: CalendarProvider?
+    private(set) var refreshing = false
     private(set) var error: String?
+    private(set) var accountErrors = [String: String]()
+    private(set) var clientIDs = [CalendarProvider: String]()
     @ObservationIgnored private(set) var refreshTask: Task<Void, Never>?
-    var allowed: Bool { authorization == .fullAccess }
+    @ObservationIgnored private var lastRefresh: Date?
+    @ObservationIgnored private var week: DateInterval?
     var enabled: [CalendarChoice] { choices.filter { selected.contains($0.id) } }
     var writable: [CalendarChoice] { enabled.filter(\.writable) }
 
     init(client: any CalendarService = CalendarClient(), defaults: UserDefaults = .standard) {
         self.client = client
         self.defaults = defaults
-        authorization = client.authorization
-        selected = Set(defaults.stringArray(forKey: "calendars") ?? [])
+        let data = defaults.data(forKey: "calendarAccounts") ?? Data()
+        accounts = (try? JSONDecoder().decode([CalendarAccount].self, from: data)) ?? []
+        selected = Set(defaults.stringArray(forKey: "cloudCalendars") ?? [])
+        for provider in CalendarProvider.allCases {
+            let bundled = Bundle.main.object(forInfoDictionaryKey: provider.clientIDKey) as? String
+            // A local build might omit the ID used by an already connected account.
+            let existing = accounts.first { $0.provider == provider }?.clientID
+            let id = defaults.string(forKey: provider.clientIDKey) ?? existing ?? bundled ?? ""
+            if provider.accepts(id) { clientIDs[provider] = id }
+        }
     }
 
-    func request(for interval: DateInterval) async {
-        guard !prompting else { return }
-        prompting = true
-        defer { prompting = false }
+    func configure(_ provider: CalendarProvider, clientID: String) {
+        guard provider.accepts(clientID), !accounts.contains(where: { $0.provider == provider }),
+              connecting == nil else { return }
+        defaults.set(clientID, forKey: provider.clientIDKey)
+        clientIDs[provider] = clientID
+        error = nil
+    }
+
+    func connect(_ provider: CalendarProvider, for interval: DateInterval,
+                 authenticate: (URL, String) async throws -> URL) async {
+        guard connecting == nil else { return }
+        connecting = provider
+        defer { connecting = nil }
         error = nil
         do {
-            _ = try await client.request()
+            let login = try CalendarLogin(provider: provider, clientID: clientIDs[provider] ?? "")
+            let callback = try await authenticate(login.url, login.scheme)
+            let account = try await client.connect(login, callback: callback)
+            if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[index] = account
+            } else {
+                accounts.append(account)
+            }
+            saveAccounts()
+            refresh(for: week ?? interval)
+        } catch is CancellationError {
+            return
         } catch {
             self.error = error.localizedDescription
         }
-        refresh(for: interval)
+    }
+
+    func disconnect(_ account: CalendarAccount, for interval: DateInterval) async {
+        error = nil
+        do {
+            try await client.disconnect(account)
+            accounts.removeAll { $0.id == account.id }
+            saveAccounts()
+            selected = selected.filter { !$0.hasPrefix(account.calendarPrefix) }
+            saveSelection()
+            choices.removeAll { $0.account.id == account.id }
+            accountErrors[account.id] = nil
+            refresh(for: week ?? interval)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func saveAccounts() {
+        defaults.set(try? JSONEncoder().encode(accounts), forKey: "calendarAccounts")
+    }
+
+    private func saveSelection() {
+        defaults.set(selected.sorted(), forKey: "cloudCalendars")
+        entries.removeAll { !selected.contains($0.calendar.id) }
     }
 
     func select(_ id: String, enabled: Bool, for interval: DateInterval) {
         if enabled { selected.insert(id) } else { selected.remove(id) }
-        defaults.set(selected.sorted(), forKey: "calendars")
-        entries.removeAll { !selected.contains($0.calendar.id) }
+        saveSelection()
         refresh(for: interval)
     }
 
-    func refresh(for interval: DateInterval) {
+    func refresh(for interval: DateInterval, ifOlderThan seconds: TimeInterval = 0) {
+        if seconds > 0, interval == week, let lastRefresh, -lastRefresh.timeIntervalSinceNow < seconds { return }
         refreshTask?.cancel()
-        authorization = client.authorization
-        guard allowed else {
-            choices = []
-            entries = []
-            return
-        }
-        refreshTask = Task { [weak self, selected, client] in
-            let (choices, entries) = await client.snapshot(ids: selected, interval: interval)
+        if week != interval { entries = [] }
+        week = interval
+        lastRefresh = Date()
+        refreshing = !accounts.isEmpty
+        guard refreshing else { return }
+        refreshTask = Task { [weak self, accounts, selected, client] in
+            let result = await CalendarSnapshot.load(accounts, from: client, selected: selected, interval: interval)
             guard !Task.isCancelled, let self else { return }
-            guard client.authorization == .fullAccess else {
-                self.authorization = client.authorization
-                self.choices = []
-                self.entries = []
-                return
-            }
-            self.choices = choices
-            self.entries = entries.filter { selected.contains($0.calendar.id) && $0.overlaps(interval) }
+            self.choices = result.choices
+            self.entries = result.entries
+            self.accountErrors = result.errors
+            self.refreshing = false
         }
     }
 
     func add(_ draft: EventDraft, to calendarID: String) async throws {
-        guard client.authorization == .fullAccess, writable.contains(where: { $0.id == calendarID }) else {
+        guard let calendar = writable.first(where: { $0.id == calendarID }) else {
             throw CalendarAccessError.unavailable
         }
-        try await client.add(draft, to: calendarID)
+        try await client.add(draft, to: calendar)
     }
 }

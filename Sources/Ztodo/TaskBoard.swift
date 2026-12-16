@@ -3,17 +3,19 @@ import ZtodoCore
 
 struct TaskBoard: View {
     @Bindable var workspace: Workspace
-    let compact: Bool
-    @State private var isComposing = false
-    @State private var createdTaskID: UUID?
+    let width: CGFloat
+    let height: CGFloat
+    private var compact: Bool { width < 310 }
     @State private var newTitle = ""
     @State private var planned: Day?
     @State private var showDate = false
     @FocusState private var focus: Field?
     @AppStorage("showAgenda") private var showAgenda = true
+    @AppStorage("weekView") private var weekView = WeekViewMode.list
     private enum Field { case composer, search }
 
     private var dated: Bool { workspace.section == .today || workspace.section == .week }
+    private var showingBoard: Bool { workspace.section == .week && weekView == .board }
 
     private var events: [AgendaEntry] {
         guard dated, !workspace.isSearching else { return [] }
@@ -23,64 +25,39 @@ struct TaskBoard: View {
     }
 
     var body: some View {
-        let items = workspace.planner.items.filter {
-            $0.belongs(to: workspace.section, schedule: workspace.schedule)
-                && ($0.id == workspace.selectedTaskID || $0.matches(workspace.query))
+        let sectionItems = workspace.planner.entries(in: workspace.section, schedule: workspace.schedule)
+        let items = workspace.query.isEmpty ? sectionItems : sectionItems.filter {
+            $0.id == workspace.selectedRowID || $0.matches(workspace.query)
         }
         let open = items.filter { !$0.isDone }
         let done = items.filter(\.isDone).sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
         VStack(spacing: 0) {
             header
-            Rule()
-            if workspace.isSearching { search }
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if !events.isEmpty { agenda }
-                        if open.isEmpty && events.isEmpty {
-                            EmptyBoard(section: workspace.section, hasCompleted: !done.isEmpty,
-                                       searching: workspace.isSearching)
-                        }
-                        if workspace.section == .week {
-                            weekRows(open)
-                        } else {
-                            ForEach(open) { item in row(item) }
-                        }
-                        if !workspace.isSearching {
-                            newTaskControl.id(Field.composer)
-                        }
-                        if !done.isEmpty {
-                            completedHeader(done.count)
-                            if workspace.showCompleted {
-                                ForEach(done) { item in row(item) }
-                            }
-                        }
+            if workspace.hasInlineTimer {
+                TodayOverview(workspace: workspace, tasks: sectionItems, width: width, height: height)
+            }
+            taskTools
+            if showingBoard {
+                if workspace.isSearching && items.isEmpty {
+                    EmptyBoard(section: .week, hasCompleted: false, searching: true)
+                    Spacer()
+                } else {
+                    let columns = WeekColumn.group(schedule: workspace.schedule, open: open, done: done, events: events)
+                    WeekBoard(workspace: workspace, columns: columns,
+                              showAgenda: $showAgenda, addedEntryID: workspace.addedEntryID) { day in
+                        planned = day
+                        workspace.newTask()
                     }
-                    .padding(.bottom, 16)
                 }
-                .onChange(of: workspace.selectedTaskID) { _, id in
-                    guard let id else { return }
-                    scroll.scrollTo(id)
-                }
-                .onChange(of: workspace.focusComposer) { _, _ in
-                    isComposing = true
-                    // Leaving search replaces the filtered rows and the scroll target.
-                    DispatchQueue.main.async { scroll.scrollTo(Field.composer) }
-                }
-                .onChange(of: createdTaskID) { _, id in
-                    if let id { DispatchQueue.main.async { scroll.scrollTo(id) } }
-                }
-                .id(workspace.section)
+            } else {
+                list(open: open, done: done)
             }
             if let notice = workspace.notice {
                 Rule()
                 HStack(spacing: 8) {
-                    Text(notice).lineLimit(1)
+                    Text(notice).lineLimit(3)
                     if let id = workspace.revealID {
-                        Button("Show") {
-                            workspace.select(.tasks)
-                            workspace.selectedTaskID = id
-                        }
+                        Button("Show") { workspace.showTaskInLibrary(id) }
                         .buttonStyle(.plain).foregroundStyle(Ink.blue)
                     }
                     Spacer()
@@ -93,54 +70,160 @@ struct TaskBoard: View {
             }
         }
         .onAppear { planned = workspace.schedule.defaultDay(in: workspace.section) }
+        .onChange(of: workspace.focusComposer) { _, _ in focus = .composer }
         .onChange(of: workspace.section) { _, section in
-            if cleanTitle.isEmpty { isComposing = false }
+            focus = nil
             planned = workspace.schedule.defaultDay(in: section)
         }
         .onChange(of: workspace.schedule.today) { previous, _ in
-            if dated && planned == previous { planned = workspace.schedule.today }
+            if workspace.section == .today && planned == previous { planned = workspace.schedule.today }
+        }
+        .alert("Remove from the plan?", isPresented: Binding(
+            get: { workspace.pendingPlanRemoval != nil },
+            set: { if !$0 { workspace.pendingPlanRemoval = nil } }
+        ), presenting: workspace.pendingPlanRemoval) { entry in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { workspace.confirmPlanRemoval(entry) }
+        } message: { entry in
+            if entry.step != nil {
+                Text("This clears the date and time for “\(entry.title)”. The step stays in its task.")
+            } else {
+                Text("This clears the date and repeat rule for “\(entry.title)”. The task stays in Tasks.")
+            }
         }
         .onChange(of: workspace.query) { _, query in
-            if let task = workspace.selectedTask, !task.matches(query) { workspace.selectedTaskID = nil }
+            if let id = workspace.selectedRowID, let entry = workspace.planner.entry(for: id), !entry.matches(query) {
+                workspace.selectedEntryID = nil
+            }
+        }
+    }
+
+    private func list(open: [PlanEntry], done: [PlanEntry]) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    if !events.isEmpty { agenda }
+                    if workspace.section == .week {
+                        weekRows(open)
+                    } else {
+                        ForEach(open) { item in row(item) }
+                    }
+                    if !done.isEmpty {
+                        Section {
+                            if workspace.showCompleted {
+                                ForEach(done) { item in row(item) }
+                            }
+                        } header: {
+                            CompletedDisclosure(workspace: workspace, count: done.count,
+                                                layout: compact ? .compactList : .list)
+                                .padding(.horizontal, compact ? 6 : 14)
+                                .padding(.top, 6).padding(.bottom, 2)
+                                .background(Ink.paper)
+                        }
+                    }
+                    if open.isEmpty && events.isEmpty &&
+                        (done.isEmpty || (!workspace.showCompleted && !workspace.isSearching)) {
+                        EmptyBoard(section: workspace.section, hasCompleted: !done.isEmpty,
+                                   searching: workspace.isSearching)
+                    }
+                }
+                .padding(.bottom, 16)
+            }
+            .onChange(of: workspace.selectedRowID, initial: true) { _, id in
+                guard let id else { return }
+                scroll.scrollTo(id)
+            }
+            .onChange(of: workspace.revealSelection) { _, _ in
+                focus = nil
+                if let id = workspace.selectedRowID { scroll.scrollTo(id, anchor: .center) }
+            }
+            .onChange(of: workspace.addedEntryID) { _, id in
+                if let id { DispatchQueue.main.async { scroll.scrollTo(id) } }
+            }
+            .onChange(of: workspace.showCompleted) { _, expanded in
+                guard expanded, let first = done.first else { return }
+                if let id = workspace.selectedRowID, done.contains(where: { $0.id == id }) { return }
+                scroll.scrollTo(first.id)
+            }
+            .id(workspace.section)
         }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text(workspace.title(for: workspace.section)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-            if !compact && workspace.section == .today {
-                Text(workspace.schedule.today.start(in: workspace.schedule.calendar)
-                    .formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                    .foregroundStyle(Ink.muted).lineLimit(1)
-            } else if !compact && workspace.section == .week {
-                let week = workspace.schedule.week
-                Text((week.start..<week.end.addingTimeInterval(-1)).formatted(.interval.month().day()))
-                    .foregroundStyle(Ink.muted).lineLimit(1)
+        HStack(spacing: compact ? 5 : 10) {
+            if width >= 360 { sectionSymbol }
+            if workspace.section == .week {
+                WeekHeader(week: workspace.schedule.week, selection: $weekView)
+            } else {
+                Text(workspace.title(for: workspace.section))
+                    .font(.system(size: compact ? 18 : 22, weight: .bold, design: .rounded))
+                    .lineLimit(1).accessibilityAddTraits(.isHeader)
+                if width >= 460 && workspace.section == .today {
+                    Text(workspace.schedule.today.start(in: workspace.schedule.calendar)
+                        .formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Ink.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
             if let list = workspace.planner.lists.first(where: { $0.id == workspace.section.listID }) {
                 Menu {
-                    Button("Rename List…") { workspace.sheet = .list(list) }
+                    Button("Edit List…") { workspace.sheet = .list(list) }
                     Button("Delete List…", role: .destructive) { workspace.sheet = .removeList(list) }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 24, height: 24)
                 }
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                .help("List options")
+                .actionHint("Edit or delete this list")
+                .accessibilityLabel("List options")
             }
-            if dated && !workspace.calendars.enabled.isEmpty {
+            if !compact && dated && !workspace.calendars.enabled.isEmpty {
                 IconButton("calendar", "Manage calendars") { workspace.showSettings(.calendars) }
             }
-            IconButton(workspace.isSearching ? "xmark" : "magnifyingglass",
-                       workspace.isSearching ? "Close search" : "Find in list (⌘F)") {
-                workspace.query = ""
-                workspace.isSearching.toggle()
+        }
+        .font(.system(size: 13))
+        .padding(.leading, compact ? 12 : 21)
+        .padding(.trailing, compact ? 10 : 16)
+        .frame(height: compact ? 48 : 62)
+    }
+
+    @ViewBuilder private var sectionSymbol: some View {
+        Group {
+            switch workspace.section {
+            case .today:
+                Image(systemName: "sun.max.fill").foregroundStyle(Ink.sun)
+            case .week:
+                Image(systemName: "calendar").foregroundStyle(Ink.violet)
+            case .tasks:
+                Image(systemName: "tray.fill").foregroundStyle(Ink.blue)
+            case .list(let id):
+                Image(systemName: "list.bullet.circle.fill").foregroundStyle(workspace.planner.tint(for: id))
             }
         }
-        .font(.system(size: 12))
-        .padding(.leading, 20)
-        .padding(.trailing, 12)
-        .frame(height: 44)
+        .font(.system(size: 22, weight: .medium)).accessibilityHidden(true)
+    }
+
+    private var taskTools: some View {
+        HStack(spacing: compact ? 4 : 8) {
+            if workspace.isSearching {
+                search
+                IconButton("plus", "New task (⌘N)", color: Ink.blue, action: workspace.newTask)
+            } else {
+                composer
+            }
+            if dated && (workspace.isSearching || !isComposing || width >= 400) {
+                AddExistingButton(workspace: workspace, width: width)
+            }
+            if workspace.isSearching || !isComposing || !compact {
+                IconButton(workspace.isSearching ? "xmark" : "magnifyingglass",
+                           workspace.isSearching ? "Close search (⌘F)" : "Find in list (⌘F)") {
+                    workspace.query = ""
+                    workspace.isSearching.toggle()
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 6 : 14)
+        .padding(.bottom, height < 480 ? 3 : 6)
     }
 
     private var search: some View {
@@ -154,41 +237,9 @@ struct TaskBoard: View {
                 IconButton("xmark.circle.fill", "Clear search") { workspace.query = "" }
             }
         }
-        .padding(.horizontal, 20)
-        .frame(height: 46)
-        .background(Ink.raised)
-    }
-
-    private var newTaskControl: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            if isComposing {
-                composer
-            } else {
-                Button(action: workspace.newTask) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                        Text("New task")
-                        Text("⌘N").font(.system(size: 11, design: .monospaced)).opacity(0.7)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Ink.blue)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(Ink.soft, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay { RoundedRectangle(cornerRadius: 5).stroke(Ink.accentBorder) }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("New task (⌘N)")
-                .accessibilityLabel("New task")
-            }
-        }
-        .frame(height: 40)
-        .padding(.leading, compact ? 8 : 14)
-        .padding(.trailing, compact ? 14 : 24)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 10)
+        .frame(height: toolHeight)
+        .background(Ink.sidebar, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private func focusField(_ field: Field) async {
@@ -198,99 +249,153 @@ struct TaskBoard: View {
         focus = field
     }
 
+    private var toolHeight: CGFloat { height < 480 ? 35 : 40 }
+
+    private var isComposing: Bool {
+        focus == .composer || !newTitle.isEmpty || showDate || planned != workspace.schedule.defaultDay(in: workspace.section)
+    }
+
     private var composer: some View {
-        HStack(spacing: 8) {
-            TextField("Add a task", text: $newTitle)
+        let shape = RoundedRectangle(cornerRadius: 11)
+        let prompt = Text("Add a task").foregroundStyle(isComposing ? Ink.muted : Ink.blue)
+        return HStack(spacing: compact ? 4 : 8) {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Ink.blue)
+                .frame(width: 24, height: 28)
+                .actionHint("New task (⌘N)")
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            TextField("Add a task", text: $newTitle, prompt: prompt)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($focus, equals: .composer)
-                .task(id: workspace.focusComposer) { await focusField(.composer) }
-                .onSubmit { createTask() }
+                .onSubmit(createTask)
                 .onExitCommand(perform: closeComposer)
-            Button { showDate = true } label: {
-                if compact {
-                    Image(systemName: planned == nil ? "calendar" : "calendar.badge.checkmark")
-                        .foregroundStyle(planned == nil ? Ink.muted : Ink.blue)
-                        .frame(width: 24, height: 24)
-                        .accessibilityLabel(planned.map { workspace.label($0) } ?? "Date")
-                } else {
-                    ToolLabel(icon: "calendar", text: planned.map { workspace.label($0) } ?? "Date", active: planned != nil)
-                }
+            if isComposing {
+                dateButton
+                IconButton("xmark", "Cancel new task (Esc)", action: closeComposer)
+                saveButton
+            } else if width >= 340 {
+                Text("⌘N")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.muted)
+                    .padding(.horizontal, 5).frame(height: 20)
+                    .background(Ink.paper, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Ink.border) }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .help(planned.map { workspace.label($0) } ?? "Plan for a day")
-            .popover(isPresented: $showDate) {
-                DayPicker(schedule: workspace.schedule, day: planned) { planned = $0; focus = .composer }
-            }
-            IconButton("return", "Save task", color: Ink.blue, action: createTask)
-                .disabled(cleanTitle.isEmpty)
-            IconButton("xmark", "Cancel new task", action: closeComposer)
         }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: 480)
-        .frame(height: 40)
-        .background(Ink.raised, in: RoundedRectangle(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).stroke(focus == .composer ? Ink.blue.opacity(0.6) : Ink.border) }
+        .padding(.leading, compact ? 3 : 8)
+        .padding(.trailing, 7)
+        .frame(height: toolHeight)
+        .background {
+            // The full row, including the plus and shortcut hint, focuses the same text field.
+            Button { focus = .composer } label: {
+                shape.fill(focus == .composer ? Ink.paper : Ink.raised)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityHidden(true)
+        }
+        .overlay {
+            shape.strokeBorder(focus == .composer ? Ink.blue : Ink.border)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var saveButton: some View {
+        Button(action: createTask) {
+            HStack(spacing: 5) {
+                if width >= 490 { Text("Add") }
+                Image(systemName: "return")
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, width >= 490 ? 10 : 7)
+            .frame(height: 27)
+            .background(Ink.primaryFill, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .actionHint(cleanTitle.isEmpty ? "Enter a task name first" : "Add task (Return)")
+        .accessibilityLabel("Add task")
+        .disabled(cleanTitle.isEmpty)
+    }
+
+    private var dateButton: some View {
+        Button { showDate = true } label: {
+            if width < 500 {
+                Image(systemName: planned == nil ? "calendar" : "calendar.badge.checkmark")
+                    .foregroundStyle(planned == nil ? Ink.muted : Ink.blue)
+                    .frame(width: 24, height: 24)
+                    .accessibilityLabel(planned.map { workspace.label($0) } ?? undatedTitle)
+            } else {
+                ToolLabel(icon: "calendar", text: planned.map { workspace.label($0) } ?? undatedTitle,
+                          active: planned != nil || workspace.section == .week)
+            }
+        }
+        .buttonStyle(.plain)
+        .actionHint(planned.map { "Change task date · \(workspace.label($0))" } ?? "Choose a task date")
+        .accessibilityHint("Choose a task date")
+        .popover(isPresented: $showDate) {
+            DayPicker(schedule: workspace.schedule, day: planned,
+                      noDateTitle: workspace.section == .week ? "Any day" : "No date") {
+                planned = $0
+                focus = .composer
+            }
+        }
     }
 
     private var cleanTitle: String { newTitle.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var undatedTitle: String { workspace.section == .week ? "Any day" : "Date" }
 
     private func createTask() {
         guard !cleanTitle.isEmpty else { return }
-        let item = Todo(cleanTitle, listID: workspace.section.listID, day: planned)
-        workspace.planner.items.insert(item, at: 0)
-        createdTaskID = item.id
-        workspace.checkVisibility(item.id)
-        closeComposer()
+        workspace.createTask(cleanTitle, on: planned)
+        newTitle = ""
+        planned = workspace.schedule.defaultDay(in: workspace.section)
+        focus = .composer
     }
 
     private func closeComposer() {
         focus = nil
-        isComposing = false
         newTitle = ""
         planned = workspace.schedule.defaultDay(in: workspace.section)
     }
 
-    private func row(_ item: Todo) -> some View {
-        TaskRow(workspace: workspace, item: item, compact: compact)
-            .padding(.horizontal, compact ? 8 : 14)
+    private func row(_ item: PlanEntry) -> some View {
+        TaskRow(workspace: workspace, entry: item, presentation: .list(width: width))
+            .padding(.horizontal, compact ? 6 : 14)
             .id(item.id)
     }
 
-    private func weekRows(_ items: [Todo]) -> some View {
+    @ViewBuilder private func weekRows(_ items: [PlanEntry]) -> some View {
         let schedule = workspace.schedule
-        let groups = Dictionary(grouping: items) { $0.visibleDay(in: .week, schedule: schedule) ?? schedule.today }
-        return ForEach(groups.keys.sorted(), id: \.self) { day in
-            let date = day.start(in: schedule.calendar)
-            Text(date.formatted(.dateTime.weekday(.wide).month().day()))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(day == schedule.today ? Ink.blue : Ink.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22).padding(.vertical, 9)
-            ForEach(groups[day] ?? []) { item in row(item) }
+        let columns = WeekColumn.group(schedule: schedule, open: items)
+        ForEach(columns.filter { !$0.open.isEmpty }) { column in
+            if let day = column.day {
+                let date = day.start(in: schedule.calendar)
+                weekHeading(date.formatted(.dateTime.weekday(.wide).month().day()), today: day == schedule.today)
+            } else {
+                weekHeading("Any day", flexible: true)
+            }
+            ForEach(column.open) { item in row(item) }
         }
     }
 
-    private func completedHeader(_ count: Int) -> some View {
-        Button {
-            workspace.showCompleted.toggle()
-            if !workspace.showCompleted && workspace.selectedTask?.isDone == true {
-                workspace.selectedTaskID = nil
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: workspace.showCompleted ? "chevron.down" : "chevron.right").font(.caption2)
-                Text("Completed").fontWeight(.medium)
-                Text("\(count)").monospacedDigit()
-                Spacer()
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(Ink.muted)
-            .padding(.horizontal, 22).frame(height: 37)
-            .contentShape(Rectangle())
+    private func weekHeading(_ title: String, today: Bool = false, flexible: Bool = false) -> some View {
+        HStack(spacing: 7) {
+            if today { Image(systemName: "sun.max.fill").foregroundStyle(Ink.sun) }
+            if flexible { Image(systemName: "calendar") }
+            Text(title)
         }
-        .buttonStyle(.plain)
-        .padding(.top, 6)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(today ? Ink.amber : flexible ? Ink.violet : Ink.secondary)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+        .background(today ? Ink.sun.opacity(0.12) : flexible ? Ink.violet.opacity(0.09) : Ink.sidebar,
+                    in: RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, compact ? 6 : 14).padding(.top, 5)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 
     private var agenda: some View {
@@ -298,7 +403,8 @@ struct TaskBoard: View {
             Button { showAgenda.toggle() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: showAgenda ? "chevron.down" : "chevron.right").font(.caption2)
-                    Text("Calendar").fontWeight(.medium)
+                    Image(systemName: "calendar.badge.clock").foregroundStyle(Ink.danger)
+                    Text("Calendar").fontWeight(.semibold)
                     Text("\(events.count)").monospacedDigit()
                     Spacer()
                 }.contentShape(Rectangle())
@@ -347,7 +453,7 @@ private struct EmptyBoard: View {
             Image(systemName: searching ? "magnifyingglass" : hasCompleted ? "checkmark.seal" :
                     section == .today ? "sunrise.fill" : section == .week ? "calendar" : "checklist")
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Ink.blue, .orange)
+                .foregroundStyle(hasCompleted ? Ink.green : section == .week ? Ink.violet : Ink.blue, Ink.sun)
                 .font(.system(size: 34, weight: .light))
                 .frame(height: 42)
                 .accessibilityHidden(true)

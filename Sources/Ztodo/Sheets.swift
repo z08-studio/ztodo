@@ -5,20 +5,29 @@ struct SheetView: View {
     let workspace: Workspace
     let sheet: EditorSheet
     @State private var title = ""
+    @State private var color = ListColor.ocean
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch sheet {
             case .list(let list):
-                Text(list == nil ? "New List" : "Rename List").font(.title3.bold())
+                HStack {
+                    ListMarker(color: color.swatch, size: 14)
+                    Text(list == nil ? "New List" : "Edit List").font(.title3.bold())
+                }
                 TextField("List name", text: $title)
-                    .onAppear { title = list?.name ?? "" }
+                    .onAppear {
+                        title = list?.name ?? ""
+                        color = list?.tint ?? ListColor.suggested(for: workspace.planner.lists)
+                    }
                     .textFieldStyle(.roundedBorder)
+                ListColorPicker(selection: $color)
                 actions(list == nil ? "Create" : "Save", disabled: name.isEmpty) {
                     if let list, let i = workspace.planner.lists.firstIndex(where: { $0.id == list.id }) {
                         workspace.planner.lists[i].name = name
+                        workspace.planner.lists[i].colorName = color.rawValue
                     } else {
-                        let new = TaskList(name: name)
+                        let new = TaskList(name: name, colorName: color.rawValue)
                         workspace.planner.lists.append(new)
                         workspace.select(.list(new.id))
                     }
@@ -28,8 +37,7 @@ struct SheetView: View {
                 Text("Its tasks will stay in Tasks, along with their steps and notes.")
                     .fixedSize(horizontal: false, vertical: true)
                 actions("Delete List", destructive: true) {
-                    workspace.planner.removeList(list.id)
-                    if workspace.section == .list(list.id) { workspace.select(.tasks) }
+                    workspace.removeList(list.id)
                 }
             case .removeTask(let item):
                 Text("Delete “\(item.title)”?").font(.title3.bold()).lineLimit(3)
@@ -43,6 +51,8 @@ struct SheetView: View {
         }
         .padding(20)
         .frame(width: 380)
+        .background(InspectorSurface())
+        .tint(Ink.blue)
     }
 
     private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -82,6 +92,7 @@ private struct CalendarSheet: View {
                     Text(choice.label).tag(choice.id)
                 }
             }
+            .disabled(saving)
             Text("Adds a one-time copy of the title and time. Notes stay private. Later changes in Ztodo won’t update the event.")
                 .fixedSize(horizontal: false, vertical: true)
                 .font(.callout).foregroundStyle(.secondary)
@@ -96,13 +107,13 @@ private struct CalendarSheet: View {
                         do {
                             try await workspace.calendars.add(draft, to: calendarID)
                             workspace.sheet = nil
-                            workspace.message("Event added to Calendar.")
+                            workspace.message("Event added.")
                             workspace.calendars.refresh(for: workspace.schedule.week)
                         } catch { self.error = error.localizedDescription }
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(calendarID.isEmpty)
+                .disabled(!workspace.calendars.writable.contains { $0.id == calendarID })
             }
             .disabled(saving)
         }
@@ -112,12 +123,14 @@ private struct CalendarSheet: View {
 
 struct DayPicker: View {
     let schedule: Schedule
+    let noDateTitle: String
     let save: (Day?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var date: Date
 
-    init(schedule: Schedule, day: Day?, save: @escaping (Day?) -> Void) {
+    init(schedule: Schedule, day: Day?, noDateTitle: String = "No date", save: @escaping (Day?) -> Void) {
         self.schedule = schedule
+        self.noDateTitle = noDateTitle
         self.save = save
         _date = State(initialValue: (day ?? schedule.today).start(in: schedule.calendar))
     }
@@ -130,7 +143,7 @@ struct DayPicker: View {
                     let tomorrow = schedule.todayInterval.end
                     choose(Day(tomorrow, in: schedule.calendar))
                 }
-                Button("No date") { choose(nil) }
+                Button(noDateTitle) { choose(nil) }
             }
             DatePicker("Task date", selection: $date, displayedComponents: .date)
                 .environment(\.calendar, schedule.calendar)
@@ -163,7 +176,8 @@ struct StepTimePicker: View {
         let start = (day ?? schedule.today).start(in: schedule.calendar)
         let nextHour = schedule.calendar.dateInterval(of: .hour, for: Date())?.end ?? Date()
         let morning = schedule.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: start) ?? start
-        _date = State(initialValue: time ?? (start > Date() ? morning : nextHour))
+        let nextHourDay = Day(nextHour, in: schedule.calendar)
+        _date = State(initialValue: time ?? (day == nil || day == nextHourDay ? nextHour : morning))
     }
 
     var body: some View {

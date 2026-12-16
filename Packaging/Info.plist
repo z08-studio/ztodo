@@ -15,8 +15,11 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Show events from the calendars you select beside your tasks and add events when you confirm a copy.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Ztodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Ztodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
+    <key>NSLocationDefaultAccuracyReduced</key><true/>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Z08 Studio</string>
 </dict>
 </plist>

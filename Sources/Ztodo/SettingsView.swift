@@ -13,7 +13,7 @@ private extension SettingsPage {
 
     var subtitle: String {
         switch self {
-        case .general: "Choose how Ztodo looks and when your week starts."
+        case .general: "Customize your workspace and task completion sound."
         case .calendars: "Choose which calendars appear in Today and This Week."
         case .timer: "Customize the countdown in Today and choose how to get alerts."
         }
@@ -82,7 +82,7 @@ struct SettingsView: View {
                 BrandMark(size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Settings").font(.system(size: 14, weight: .semibold))
-                    Text("Ztodo").font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                    Text(AppBrand.name).font(.system(size: 12)).foregroundStyle(Ink.secondary)
                 }
             }
             .padding(.leading, 6)
@@ -147,6 +147,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
+            Toggle("Play a sound when completing a task", isOn: $workspace.taskCompletionSoundEnabled)
             Toggle("Pin above other windows", isOn: $workspace.floats)
             LabeledContent("Window size and position") {
                 Button("Reset Window") { workspace.resetWindow() }
@@ -238,7 +239,7 @@ private struct CalendarSettings: View {
                     .foregroundStyle(Ink.muted)
             }
             if !model.accounts.isEmpty {
-                SettingsGroup("Show in Ztodo") {
+                SettingsGroup("Show in \(AppBrand.name)") {
                     ForEach(model.accounts) { account in
                         accountSection(account).padding(.vertical, 12)
                     }

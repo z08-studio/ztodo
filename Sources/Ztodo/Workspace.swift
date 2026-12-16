@@ -49,7 +49,7 @@ enum EditorSheet: Identifiable {
 final class Workspace {
     var planner: Planner {
         didSet {
-            timer.removeMissingLinks(in: planner)
+            timer.reconcileLinks(in: planner)
             queueSave()
         }
     }
@@ -120,7 +120,11 @@ final class Workspace {
             refreshDay()
         }
     }
+    var taskCompletionSoundEnabled: Bool {
+        didSet { defaults.set(taskCompletionSoundEnabled, forKey: "taskCompletionSoundEnabled") }
+    }
 
+    @ObservationIgnored var playTaskCompletionSound: () -> Void = {}
     @ObservationIgnored var updateLevel: () -> Void = {}
     @ObservationIgnored var resetWindow: () -> Void = {}
     @ObservationIgnored var showSettings: (SettingsPage) -> Void = { _ in }
@@ -138,13 +142,14 @@ final class Workspace {
         self.defaults = defaults
         showCompleted = defaults.bool(forKey: SectionID.today.completedVisibilityKey)
         floats = defaults.bool(forKey: "floats")
+        taskCompletionSoundEnabled = defaults.object(forKey: "taskCompletionSoundEnabled") as? Bool ?? true
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         let weekday = defaults.integer(forKey: "firstWeekday") == 1 ? 1 : 2
         firstWeekday = weekday
         schedule = Self.makeSchedule(firstWeekday: weekday)
         do {
             planner = try Self.loadPlanner(from: storage)
-            timer.removeMissingLinks(in: planner)
+            timer.reconcileLinks(in: planner)
         } catch {
             planner = Planner()
             loadError = error.localizedDescription
@@ -165,7 +170,7 @@ final class Workspace {
     }
 
     func linkTimer(to target: PlanID) {
-        guard target.title(in: planner) != nil else { return }
+        guard planner.entry(for: target)?.isOpen == true else { return }
         guard timer.canLink(target) else {
             message(CountdownModel.linkLimitMessage)
             return
@@ -356,7 +361,7 @@ final class Workspace {
     }
 
     func setWeek(_ id: PlanID, added: Bool) {
-        guard let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone,
+        guard let entry = planner.entry(for: id), entry.isOpen,
               entry.weekDay(in: schedule) == nil else { return }
         edit(id) { $0.setAddedToWeek(added, in: schedule) } step: {
             $0.setAddedToWeek(added, in: schedule)
@@ -373,7 +378,7 @@ final class Workspace {
 
     func togglePlan(_ id: PlanID, in destination: SectionID) {
         guard destination == .today || destination == .week,
-              let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone else { return }
+              let entry = planner.entry(for: id), entry.isOpen else { return }
         if !entry.belongs(to: destination, schedule: schedule) {
             addToPlan(id, in: destination)
         } else if entry.weekDay(in: schedule) == nil {
@@ -393,7 +398,7 @@ final class Workspace {
 
     func addExisting(_ id: PlanID) {
         guard section == .today || section == .week,
-              let entry = planner.entry(for: id), !entry.task.isDone, !entry.isDone,
+              let entry = planner.entry(for: id), entry.isOpen,
               !entry.belongs(to: section, schedule: schedule) else { return }
         addToPlan(id, in: section)
         isSearching = false
@@ -402,7 +407,7 @@ final class Workspace {
     }
 
     func moveWeekEntry(_ id: PlanID, to day: Day?) -> Bool {
-        guard let entry = planner.entry(for: id), !entry.isDone, !entry.task.isDone,
+        guard let entry = planner.entry(for: id), entry.isOpen,
               entry.belongs(to: .week, schedule: schedule), entry.weekDay(in: schedule) != day else { return false }
         if let day {
             guard schedule.includes(day, in: .week) else { return false }
@@ -455,6 +460,9 @@ final class Workspace {
         if let id = planner.toggle(item.id, at: Date(), calendar: schedule.calendar),
            let next = planner.items.first(where: { $0.id == id }), let day = next.day {
             message("Next occurrence on \(label(day, relative: false)).", reveal: id)
+        }
+        if taskCompletionSoundEnabled, planner.items.first(where: { $0.id == item.id })?.isDone == true {
+            playTaskCompletionSound()
         }
     }
 

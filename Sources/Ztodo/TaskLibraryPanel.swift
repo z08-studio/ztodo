@@ -172,6 +172,7 @@ private struct LibraryRow: View {
     let entry: PlanEntry
     var disclosure: Binding<Bool>?
     @State private var hoveringAction = false
+    private var timerStatus: TimerLinkStatus? { workspace.timer.linkStatus(for: entry.id) }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -191,7 +192,7 @@ private struct LibraryRow: View {
             } else {
                 label.padding(.leading, 24).help(entry.title)
             }
-            if !entry.isDone && !entry.task.isDone { planButton }
+            if entry.isOpen { planButton }
         }
         .buttonStyle(.plain)
         .lineLimit(1)
@@ -206,11 +207,15 @@ private struct LibraryRow: View {
             }
             Text(entry.title)
                 .font(.system(size: entry.step == nil ? 13.5 : 12.5, weight: entry.step == nil ? .medium : .regular))
-                .foregroundStyle(entry.isDone || entry.task.isDone ? Ink.muted : Ink.text)
+                .foregroundStyle(entry.isOpen ? Ink.text : Ink.muted)
                 .strikethrough(entry.isDone)
             Spacer(minLength: 0)
+            if let timerStatus {
+                TimerLinkTrack(timer: workspace.timer, status: timerStatus)
+                TimerLinkLabel(timer: workspace.timer, status: timerStatus, iconOnly: true)
+            }
             if entry.step == nil, !entry.task.steps.isEmpty {
-                Label("\(entry.task.steps.filter(\.isDone).count)/\(entry.task.steps.count)", systemImage: "checklist")
+                Label("\(entry.task.completedStepCount)/\(entry.task.steps.count)", systemImage: "checklist")
                     .monospacedDigit().foregroundStyle(Ink.muted).fixedSize()
             }
             if let day = entry.day(in: workspace.schedule.calendar) {
@@ -220,8 +225,8 @@ private struct LibraryRow: View {
             }
         }
         .font(.system(size: 11.5))
-        .padding(.leading, 5)
         .frame(maxWidth: .infinity, minHeight: entry.step == nil ? 41 : 34, alignment: .leading)
+        .padding(.leading, 5)
     }
 
     private var planButton: some View {

@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>Ztodo</string>
-    <key>CFBundleName</key><string>Ztodo</string>
-    <key>CFBundleExecutable</key><string>Ztodo</string>
+    <key>CFBundleDisplayName</key><string>zTodo</string>
+    <key>CFBundleName</key><string>zTodo</string>
+    <key>CFBundleExecutable</key><string>zTodo</string>
     <key>CFBundleIdentifier</key><string>studio.z08.ztodo</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleIconFile</key><string>Ztodo</string>
+    <key>CFBundleIconFile</key><string>zTodo</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -16,9 +16,9 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocationUsageDescription</key>
-    <string>Ztodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
+    <string>zTodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>Ztodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
+    <string>zTodo uses your approximate location for the five-day forecast in Today. Rounded coordinates go to Apple for the city name and Open-Meteo for weather. You can also choose a city manually.</string>
     <key>NSLocationDefaultAccuracyReduced</key><true/>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Z08 Studio</string>
 </dict>

@@ -16,9 +16,9 @@ struct TaskRow: View {
     }
 
     private var selected: Bool { workspace.selectedRowID == entry.id }
+    private var timerStatus: TimerLinkStatus? { workspace.timer.linkStatus(for: entry.id) }
     private var calendar: Calendar { workspace.schedule.calendar }
     private var repeatSummary: String { item.recurrence(in: calendar)?.summary(in: calendar) ?? item.rule.rawValue }
-    private var finished: Int { item.steps.filter(\.isDone).count }
     private var hasProgress: Bool { entry.step == nil && !item.steps.isEmpty }
     private var hasNotes: Bool { !(entry.step?.notes ?? item.notes).isEmpty }
     private var nextStep: Step? {
@@ -40,43 +40,24 @@ struct TaskRow: View {
     }
 
     private func row(width: CGFloat) -> some View {
-        // Wide lists align short titles to a shared date column. Long titles
-        // can still use any space left over by the schedule and list name.
-        let wide = width >= 760
+        let gap: CGFloat = compact ? 5 : 9
+        let today = workspace.section == .today
+        let showTimer = entry.isOpen && (timerStatus != nil || today)
+        let layout = TimerLinkLayout(width: width, today: today, status: timerStatus)
+        let timerGap: CGFloat = compact ? 2 : (layout.showsReadout && timerStatus != nil ? 11 : 4)
+        let reserveStar = entry.step != nil && !entry.isDone && (!compact || layout.trackWidth > 0)
         return VStack(spacing: 0) {
-            HStack(spacing: compact ? 5 : 9) {
+            HStack(spacing: 0) {
                 CheckButton(done: entry.isDone, title: entry.title) { workspace.toggle(entry) }
-                Button { workspace.selectedEntryID = entry.id } label: {
-                    HStack(spacing: compact ? 6 : 12) {
-                        Text(entry.title)
-                            .font(.system(size: compact ? 14 : 15, weight: selected ? .semibold : .regular))
-                            .strikethrough(entry.isDone)
-                            .foregroundStyle(entry.isDone ? Ink.muted : Ink.text)
-                            .frame(minWidth: wide ? width * 0.37 : nil, alignment: .leading)
-                            .help(rowHelp)
-                        if let step = entry.step {
-                            stepMetadata(step)
-                        } else if width >= 310 {
-                            metadata(wide: wide)
-                                .layoutPriority(wide ? 1 : 0)
-                        }
-                        Spacer(minLength: 0)
-                        if hasNotes && (width >= 310 || !hasProgress) {
-                            notesIndicator.foregroundStyle(Ink.amber)
-                        }
-                        if hasProgress { stepProgress }
-                    }
-                    .font(.system(size: 12))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: compact ? 38 : 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .padding(.trailing, gap)
+                rowTitle(width: width, layout: layout)
+                if showTimer {
+                    TimerLinkAction(workspace: workspace, id: entry.id, style: layout.showsReadout ? .row : .icon)
+                        .padding(.leading, layout.compact ? gap : 16)
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint(entry.step == nil ? "Show task details" : "Show step in parent task")
-                .accessibilityAddTraits(selected ? .isSelected : [])
                 rowActions
-                    .padding(.trailing, entry.step != nil && !compact && !entry.isDone ? 28 : 0)
+                    .padding(.leading, showTimer ? timerGap : gap)
+                    .padding(.trailing, reserveStar ? (today ? 24 : 28) : 0)
             }
             .padding(.horizontal, compact ? 5 : 9)
             .background(selected ? Ink.soft : hovering ? Ink.sidebar : .clear,
@@ -88,13 +69,52 @@ struct TaskRow: View {
         }
     }
 
-    private var rowActions: some View {
-        HStack(spacing: 4) {
-            if workspace.section == .today {
-                if !entry.isDone || workspace.timer.clock.links.contains(entry.id) {
-                    TimerLinkAction(workspace: workspace, id: entry.id, asIcon: true)
+    private func rowTitle(width: CGFloat, layout: TimerLinkLayout) -> some View {
+        // Only reserve a fixed date column when the timer also fits beside it.
+        let wide = width - layout.trackWidth >= 760
+        let hideDetails = width < 310 && workspace.section != .today && timerStatus != nil
+        let timing = timerStatus?.showsTime == true && !entry.isDone
+        let tight = compact || (timing && layout.compact)
+        return Button { workspace.selectedEntryID = entry.id } label: {
+            HStack(spacing: tight ? 6 : 12) {
+                Text(entry.title)
+                    .font(.system(size: compact ? 14 : 15, weight: selected ? .semibold : timing ? .medium : .regular))
+                    .strikethrough(entry.isDone)
+                    .foregroundStyle(entry.isDone ? Ink.muted : Ink.text)
+                    .frame(minWidth: wide ? width * 0.37 : nil, alignment: .leading)
+                    .layoutPriority(timing && tight && entry.step == nil ? 1 : 0)
+                    .help(rowHelp)
+                if let step = entry.step {
+                    stepMetadata(step, compact: tight)
+                } else if width >= 310 {
+                    metadata(wide: wide)
+                        .layoutPriority(wide ? 1 : 0)
                 }
-            } else if !entry.isDone {
+                Spacer(minLength: 0)
+                if !hideDetails {
+                    if hasNotes && (width >= 310 || !hasProgress) {
+                        notesIndicator.foregroundStyle(Ink.amber)
+                    }
+                    if hasProgress { stepProgress(compact: tight) }
+                }
+                if let timerStatus, layout.trackWidth > 0 {
+                    TimerLinkTrack(timer: workspace.timer, status: timerStatus, width: layout.trackWidth)
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Ink.muted)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: compact ? 38 : 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(entry.step == nil ? "Show task details" : "Show step in parent task")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var rowActions: some View {
+        HStack(spacing: compact ? 2 : 4) {
+            if workspace.section != .today && !entry.isDone {
                 TaskPlanActions(workspace: workspace, entry: entry, style: .row)
             }
             if entry.step == nil {
@@ -111,9 +131,9 @@ struct TaskRow: View {
             .accessibilityLabel("Has notes")
     }
 
-    private var stepProgress: some View {
+    private func stepProgress(compact: Bool = false) -> some View {
         let count = item.steps.count
-        let done = finished
+        let done = item.completedStepCount
         let description = "\(done) of \(count) steps complete"
         return HStack(spacing: 5) {
             if !compact { Image(systemName: "checklist") }
@@ -141,6 +161,12 @@ struct TaskRow: View {
                         .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                         .padding(.trailing, entry.step == nil && (!entry.isDone || item.isStarred) ? 22 : 0)
                         .help(rowHelp)
+                    if let timerStatus {
+                        TimerLinkLabel(timer: workspace.timer, status: timerStatus)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        TimerLinkTrack(timer: workspace.timer, status: timerStatus, width: nil)
+                            .frame(maxWidth: TimerLinkLayout.maxWidth)
+                    }
                     if let step = entry.step { stepMetadata(step) } else { cardDetails }
                 }
                 .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
@@ -164,7 +190,7 @@ struct TaskRow: View {
         .overlay { shape.strokeBorder(selected ? Ink.blue : hovering ? Ink.accentBorder : Ink.line) }
     }
 
-    private func stepMetadata(_ step: Step) -> some View {
+    private func stepMetadata(_ step: Step, compact: Bool = false) -> some View {
         let card = presentation == .card
         let layout = card
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -210,7 +236,7 @@ struct TaskRow: View {
             }
             if !item.steps.isEmpty || !item.notes.isEmpty || item.rule != .never {
                 HStack(spacing: 8) {
-                    if hasProgress { stepProgress }
+                    if hasProgress { stepProgress() }
                     if hasNotes { notesIndicator }
                     if item.rule != .never { Image(systemName: "repeat").actionHint("Repeats · \(repeatSummary)") }
                 }
@@ -257,7 +283,9 @@ struct TaskRow: View {
             Divider()
         }
         Button(entry.step == nil ? "Edit Task" : "Show Step in Task") { workspace.selectedEntryID = entry.id }
-        TimerLinkAction(workspace: workspace, id: entry.id)
+        if entry.isOpen {
+            TimerLinkAction(workspace: workspace, id: entry.id)
+        }
         Button(entry.isDone ? "Reopen" : "Complete") { workspace.toggle(entry) }
         if entry.step == nil {
             Divider()
@@ -270,6 +298,7 @@ struct TaskRow: View {
 
     private var rowHelp: String {
         var details = [entry.title]
+        if let timerStatus { details.append("Timer · \(timerStatus.rawValue)") }
         if entry.addedToWeek(in: workspace.schedule) { details.append("This week") }
         if let time = entry.step?.time { details.append(workspace.timeLabel(time)) }
         else if let day = entry.day(in: calendar) { details.append(workspace.label(day)) }

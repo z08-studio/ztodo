@@ -29,7 +29,7 @@ struct CountdownTests {
             #expect(try JSONDecoder().decode(Countdown.self, from: saved) == timer)
             timer.reset()
             #expect(timer.sessionDuration == 600)
-            #expect(timer.links.last == other)
+            #expect(timer.links.isEmpty)
         }
     }
 
@@ -84,7 +84,32 @@ struct CountdownTests {
         #expect(Countdown.display(9) == "00:09")
     }
 
-    @Test func allLinksLastThroughPauseAndExtensionButEndAtTheDeadline() throws {
+    @Test func addingAndReplacingCanShowTheSameTimeWithDifferentLinks() throws {
+        let task = PlanID(taskID: UUID())
+        var timer = Countdown()
+        timer.addLink(task)
+        #expect(timer.set(" 30 ", at: now, start: false) == true)
+        #expect(timer.set("30", at: now, start: true) == true)
+        #expect(timer.links == [task])
+        let later = now.addingTimeInterval(9 * 60)
+        var replacement = timer
+        #expect(timer.set("+5", at: later, start: true) == true)
+        #expect(replacement.set("26", at: later, start: true) == true)
+        #expect(timer.deadline == replacement.deadline)
+        #expect(timer.seconds(at: later) == 26 * 60)
+        #expect(timer.links == [task] && replacement.links.isEmpty)
+        #expect(timer.sessionDuration == 35 * 60)
+        #expect(replacement.sessionDuration == 26 * 60)
+
+        timer.toggle(at: later)
+        #expect(timer.set("+10", at: later, start: true) == true)
+        #expect(timer.phase == .paused(remaining: 36 * 60))
+        #expect(timer.links == [task])
+        #expect(timer.set("30 mins", at: later, start: false) == true)
+        #expect(timer.phase == .ready && timer.sessionLinks.isEmpty)
+    }
+
+    @Test func onlyAnExtensionCanRestoreLinksAfterTheDeadline() throws {
         var clock = Countdown()
         let task = PlanID(taskID: UUID())
         let links = [task, PlanID(taskID: task.taskID, stepID: UUID()), PlanID(taskID: UUID())]
@@ -103,12 +128,29 @@ struct CountdownTests {
         #expect(pauseAtZero.phase == .finished && pauseAtZero.links.isEmpty)
         var lateExtension = clock
         #expect(lateExtension.set("+5mins", at: deadline.addingTimeInterval(1), start: true) == true)
-        #expect(lateExtension.links.isEmpty && lateExtension.duration == 300)
+        #expect(lateExtension.links == links && lateExtension.duration == 60)
+        #expect(lateExtension.seconds(at: deadline.addingTimeInterval(1)) == 300)
+        #expect(lateExtension.sessionDuration == 660)
 
         #expect(clock.finishIfDue(at: deadline) == true)
         #expect(clock.links.isEmpty && !clock.linksFull)
+        let saved = try JSONEncoder().encode(clock)
+        var restored = try JSONDecoder().decode(Countdown.self, from: saved)
+        #expect(restored.links.isEmpty && restored.sessionLinks == links)
+        #expect(restored.set("+5", at: deadline, start: true) == true)
+        #expect(restored.links == links)
+        #expect(restored.deadline == deadline.addingTimeInterval(300))
+        restored.reset()
+        #expect(restored.sessionLinks.isEmpty && restored.seconds(at: deadline) == 60)
+
+        var dismissed = clock
+        dismissed.reset()
+        #expect(dismissed.sessionLinks.isEmpty)
+        var next = clock
+        #expect(next.set("1", at: deadline, start: true) == true)
+        #expect(next.sessionLinks.isEmpty)
         clock.toggle(at: deadline)
-        #expect(clock.links.isEmpty)
+        #expect(clock.sessionLinks.isEmpty)
     }
 
     @Test func finishedSnapshotsFromOlderVersionsDoNotRestorePastLinks() throws {
@@ -119,7 +161,29 @@ struct CountdownTests {
         }
         let data = try JSONEncoder().encode(OldCountdown())
         let restored = try JSONDecoder().decode(Countdown.self, from: data)
-        #expect(restored.phase == .finished && restored.links.isEmpty)
+        #expect(restored.phase == .finished && restored.sessionLinks.isEmpty)
+    }
+
+    @Test func expiredSessionRestoresOnlyExplicitContinuationLinksInSelectionOrder() throws {
+        struct SavedCountdown: Encodable {
+            let duration = 1200
+            let phase = Countdown.Phase.finished
+            let links = [PlanID(taskID: UUID())]
+            let resumableLinks: [PlanID]
+        }
+        let ids = (0...Countdown.linkLimit).map { _ in PlanID(taskID: UUID()) }
+        let saved = SavedCountdown(resumableLinks: [ids[0]] + ids)
+        var timer = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(saved))
+        #expect(timer.links.isEmpty)
+        #expect(timer.sessionLinks == Array(ids.prefix(Countdown.linkLimit)))
+        timer.removeLinks { $0 == ids[1] }
+        let data = try JSONEncoder().encode(timer)
+        var restored = try JSONDecoder().decode(Countdown.self, from: data)
+        #expect(restored == timer)
+        #expect(restored.extend(by: 300, at: now, start: false) == true)
+        #expect(restored.phase == .paused(remaining: 300))
+        #expect(restored.links == [ids[0], ids[2]])
+        #expect(restored.duration == 1200)
     }
 
     @Test func invalidInputLeavesTheRunningCountdownUntouched() {
@@ -127,7 +191,7 @@ struct CountdownTests {
         timer.addLink(PlanID(taskID: UUID()))
         #expect(timer.set("30 mins", at: now, start: true) == true)
         let saved = timer
-        for input in ["", " ", "mins", "0 mins", "+0mins", "25", "10m", "+5m", "5 min", "5 minutes",
+        for input in ["", " ", "mins", "0 mins", "+0mins", "0", "+0", "+", "6000", "10m", "+5m", "5 min", "5 minutes",
                       "3pm", "at 15:00", "@14:30", "下午3点", "1h", "1h 20m", "90s", "25分钟", "30秒",
                       "1:09", "1:20:40", "-5mins", "1.5mins", "+ 5mins", "++5mins", "5 0 mins",
                       "50 mins later", "1mins 2mins", "6000mins", "+6000mins", "999999999999999999999999mins"] {

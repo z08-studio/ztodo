@@ -43,7 +43,7 @@ struct TodayOverview: View {
         let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: short ? 6 : 10))
         let shape = RoundedRectangle(cornerRadius: width < 360 ? 14 : 20, style: .continuous)
         layout {
-            TodayTimer(workspace: workspace, width: timerWidth, expanded: wide, short: short)
+            TodayTimer(workspace: workspace, layout: TimerLayout(width: timerWidth, expanded: wide, short: short))
                 .frame(width: timerWidth)
             if wide {
                 separator.frame(width: 1, height: short ? 74 : 90).padding(.leading, gap)

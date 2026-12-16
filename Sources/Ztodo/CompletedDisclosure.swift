@@ -43,7 +43,7 @@ struct CompletedDisclosure: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(action) completed items in \(list)." + (remembersChoice ? " Ztodo remembers this choice for each list." : ""))
+        .help("\(action) completed items in \(list)." + (remembersChoice ? " \(AppBrand.name) remembers this choice for each list." : ""))
         .accessibilityLabel("Completed in \(list), \(count)")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint("\(action) completed items in this list")

@@ -29,6 +29,8 @@ public struct PlanEntry: Identifiable, Equatable, Sendable {
     public var id: PlanID { PlanID(taskID: task.id, stepID: step?.id) }
     public var title: String { step?.title ?? task.title }
     public var isDone: Bool { step?.isDone ?? task.isDone }
+    /// An unfinished step in a completed task stays unchecked but cannot be planned or timed.
+    public var isOpen: Bool { !task.isDone && step?.isDone != true }
     public var completedAt: Date? { step == nil ? task.completedAt : step?.completedAt }
 
     public func day(in calendar: Calendar) -> Day? {

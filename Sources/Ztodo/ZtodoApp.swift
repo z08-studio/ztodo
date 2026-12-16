@@ -21,12 +21,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var timerIntegration: TimerIntegration!
     private var resetAfterFullScreen = false
 
+    static func makeTaskCompletionSound() -> NSSound? {
+        let resources: Bundle = Bundle.main.bundleURL.pathExtension == "app" ? .main : .module
+        guard let url = resources.url(forResource: "TaskCompletion", withExtension: "wav") else { return nil }
+        return NSSound(contentsOf: url, byReference: false)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = workspace.appearance.native
         workspace.updateLevel = { [weak self] in self?.updateLevel() }
         workspace.resetWindow = { [weak self] in self?.resetWindow() }
         workspace.showSettings = { [weak self] page in self?.showSettings(page) }
         workspace.showTaskWindow = { [weak self] in self?.showMain() }
+        if let sound = Self.makeTaskCompletionSound() {
+            workspace.playTaskCompletionSound = {
+                sound.stop()
+                sound.play()
+            }
+        }
         timerIntegration = TimerIntegration(workspace: workspace)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(timerWake),
                                                            name: NSWorkspace.didWakeNotification, object: nil)
@@ -42,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
-        window.title = "Ztodo"
+        window.title = AppBrand.name
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -148,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = "Changes could not be saved"
         alert.informativeText = workspace.saveError ?? "Check your disk and try again."
-        alert.addButton(withTitle: "Keep Ztodo Open")
+        alert.addButton(withTitle: "Keep \(AppBrand.name) Open")
         alert.addButton(withTitle: "Quit Without Saving")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
@@ -159,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
-            window.title = "Ztodo Settings"
+            window.title = "\(AppBrand.name) Settings"
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
             window.tabbingMode = .disallowed
@@ -206,16 +218,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if responds(to: action) { item.target = self }
             return item
         }
-        let app = menu("Ztodo")
-        command(app, "About Ztodo", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
+        let app = menu(AppBrand.name)
+        command(app, "About \(AppBrand.name)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
         app.addItem(.separator())
         command(app, "Settings…", #selector(preferences), ",")
         app.addItem(.separator())
-        command(app, "Hide Ztodo", #selector(NSApplication.hide(_:)), "h")
+        command(app, "Hide \(AppBrand.name)", #selector(NSApplication.hide(_:)), "h")
         command(app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         command(app, "Show All", #selector(NSApplication.unhideAllApplications(_:)), "")
         app.addItem(.separator())
-        command(app, "Quit Ztodo", #selector(NSApplication.terminate(_:)), "q")
+        command(app, "Quit \(AppBrand.name)", #selector(NSApplication.terminate(_:)), "q")
         let file = menu("File")
         command(file, "New Task", #selector(newTask), "n")
         command(file, "New List…", #selector(newList), "n", [.command, .shift])
@@ -238,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         command(window, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
         command(window, "Zoom", #selector(NSWindow.performZoom(_:)), "")
         window.addItem(.separator())
-        command(window, "Show Ztodo", #selector(showMain), "0")
+        command(window, "Show \(AppBrand.name)", #selector(showMain), "0")
         command(window, "Pin Window", #selector(pin), "p", [.option, .command])
         command(window, "Reset Window", #selector(resetWindow), "0", [.option, .command])
         NSApp.windowsMenu = window

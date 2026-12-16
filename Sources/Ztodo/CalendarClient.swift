@@ -28,13 +28,15 @@ struct CalendarKeychain: RefreshTokenStore {
     }
 
     func save(_ token: String, for accountID: String) throws {
-        var request = query(accountID)
-        let data = Data(token.utf8)
-        var status = SecItemUpdate(request as CFDictionary, [kSecValueData: data] as CFDictionary)
+        let request = query(accountID)
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrLabel as String: "\(AppBrand.name) Calendar"
+        ]
+        var status = SecItemUpdate(request as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            request[kSecValueData as String] = data
-            request[kSecAttrLabel as String] = "Ztodo Calendar"
-            status = SecItemAdd(request as CFDictionary, nil)
+            let item = request.merging(attributes) { _, value in value }
+            status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw CalendarAccessError.keychain }
     }

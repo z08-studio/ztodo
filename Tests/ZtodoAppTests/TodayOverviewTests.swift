@@ -5,6 +5,32 @@ import ZtodoCore
 @testable import Ztodo
 
 struct TodayOverviewTests {
+    @Test func timerKeepsTheActionsAndFieldAlignedBesideTheClock() {
+        for width: CGFloat in [346, 405, 575, 840] {
+            let layout = TimerLayout(width: width, expanded: true, short: false)
+            #expect(layout.paired)
+            #expect(layout.actionsWidth == layout.fieldWidth)
+            #expect(layout.actionsWidth >= 150)
+            #expect(layout.fieldWidth <= 272)
+            #expect(width - layout.controlsWidth - layout.diameter >= 120)
+            let chips = CGFloat(layout.recentPageSize)
+            #expect(chips * 46 + (chips - 1) * layout.gap + 48 <= layout.actionsWidth)
+        }
+    }
+
+    @Test func timerReflowsWhenOpeningTheInspector() {
+        let narrow = TimerLayout(width: 216, expanded: false, short: true)
+        #expect(narrow.stacked)
+        #expect(narrow.fieldWidth >= 110)
+        #expect(narrow.actionsWidth >= 96)
+        #expect(narrow.recentPageSize == 1)
+        #expect(narrow.actionsWidth + narrow.gap + narrow.fieldWidth == narrow.width)
+
+        let roomy = TimerLayout(width: 720, expanded: false, short: false)
+        #expect(roomy.inline)
+        #expect(roomy.controlsWidth + roomy.diameter < roomy.width)
+    }
+
     @Test func todayCountsEachPlannedEntryOnceAndKeepsHiddenCompletions() {
         let now = Date()
         let schedule = Schedule(now: now, calendar: Calendar(identifier: .gregorian))

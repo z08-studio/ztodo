@@ -18,6 +18,7 @@ enum Ink {
     static let green = pair(0x08745A, 0x6AE3C2)
     static let mint = pair(0x0C9B79, 0x4FD2AB)
     static let violet = pair(0x6C45BF, 0xC7ACFF)
+    static let timerViolet = pair(0x734BE0, 0xC7ACFF)
     static let amber = pair(0x9E4C03, 0xFFBE75)
     static let sun = pair(0xF48A15, 0xFFBD58)
     static let highlight = Color.white.opacity(0.62)
@@ -38,6 +39,10 @@ enum Ink {
     }
 }
 
+enum AppBrand {
+    static let name = "zTodo"
+}
+
 struct BrandMark: View {
     let size: CGFloat
 
@@ -54,7 +59,7 @@ struct BrandTitle: View {
     var body: some View {
         HStack(spacing: 6) {
             BrandMark(size: 19)
-            Text("Ztodo")
+            Text(AppBrand.name)
                 .font(.system(size: 16.5, weight: .semibold))
                 .tracking(-0.35)
                 .foregroundStyle(Ink.text)

@@ -36,11 +36,11 @@ final class CountdownModel {
     var finished: Bool { clock.phase == .finished }
     var active: Bool { clock.phase != .ready }
     var remainingFraction: Double { min(1, Double(seconds) / Double(max(1, clock.sessionDuration))) }
-    var canAddFiveMinutes: Bool { seconds <= Countdown.limit - 300 }
+    private static let fiveMinutes = 5 * 60
+    var canAddFiveMinutes: Bool { seconds <= Countdown.limit - Self.fiveMinutes }
 
-    func addFiveMinutes() {
-        let now = Date()
-        guard clock.extend(by: 300, at: now, start: true) else { return }
+    func addFiveMinutes(at now: Date = Date()) {
+        guard clock.extend(by: Self.fiveMinutes, at: now, start: true) else { return }
         didApplyTime(at: now)
     }
 
@@ -102,17 +102,32 @@ final class CountdownModel {
         if clock.removeLinks(where: { $0 == target }) { save() }
     }
 
-    func removeMissingLinks(in planner: Planner) {
-        guard !clock.links.isEmpty else { return }
-        // Editing a title should not publish a timer change on every keystroke.
-        var updated = clock
-        guard updated.removeLinks(where: { planner.entry(for: $0) == nil }) else { return }
-        clock = updated
+    func reconcileLinks(in planner: Planner) {
+        // A task completed or removed while the alert is showing must not
+        // reappear if the user adds time.
+        let links = clock.sessionLinks
+        guard !links.isEmpty else { return }
+        let entries = links.compactMap { planner.entry(for: $0) }
+        let open = entries.compactMap { $0.isOpen ? $0.id : nil }
+        guard open.count != links.count else { return }
+
+        // Only completing the last linked item stops the session. Deleting or
+        // manually unlinking an item can leave a standalone countdown running.
+        if open.isEmpty && !entries.isEmpty {
+            reset()
+            return
+        }
+        clock.removeLinks { !open.contains($0) }
         save()
     }
 
+    func canStartCountdown(to link: CountdownLink) -> Bool {
+        // Only a prepared session carries its other selections into the new timer.
+        active || clock.canLink(link)
+    }
+
     func start(until target: Date, linkedTo link: CountdownLink, at now: Date = Date()) -> Bool {
-        guard canLink(link, at: now), clock.set(until: target, at: now, start: true) else { return false }
+        guard canStartCountdown(to: link), clock.set(until: target, at: now, start: true) else { return false }
         clock.addLink(link)
         changed(at: now)
         return true
@@ -151,11 +166,9 @@ final class CountdownModel {
     }
 
     func reset() {
-        let now = Date()
         if active { replayAfterReset = true }
-        clock.finishIfDue(at: now)
         clock.reset()
-        changed(at: now)
+        changed(at: Date())
     }
 
     private func save() {
@@ -174,7 +187,10 @@ final class CountdownModel {
     }
 
     func synchronize(at now: Date = Date()) {
-        if clock.finishIfDue(at: now) {
+        // Only publish a clock change to linked rows when the session actually ends.
+        var updated = clock
+        if updated.finishIfDue(at: now) {
+            clock = updated
             changed(at: now)
             onFinish()
         } else {

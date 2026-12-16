@@ -19,7 +19,6 @@ struct TaskPanel: View {
     }
 
     private var calendar: Calendar { workspace.schedule.calendar }
-    private var finished: Int { item.steps.filter(\.isDone).count }
     private var stepDraft: Binding<String> {
         let id = item.id
         return Binding(get: { workspace.stepDrafts[id] ?? "" }, set: { text in
@@ -34,7 +33,9 @@ struct TaskPanel: View {
                 else { Image(systemName: "tray.fill").foregroundStyle(Ink.blue) }
                 listMenu
                 Spacer(minLength: 0)
-                TimerLinkAction(workspace: workspace, id: PlanID(taskID: item.id), asIcon: true)
+                if !item.isDone {
+                    TimerLinkAction(workspace: workspace, id: PlanID(taskID: item.id), style: .icon)
+                }
                 IconButton("trash", "Delete task", color: Ink.muted) { workspace.sheet = .removeTask(item) }
                 IconButton("xmark", "Close task details (Esc)") { workspace.selectedTaskID = nil }
                     .keyboardShortcut(.cancelAction)
@@ -108,7 +109,7 @@ struct TaskPanel: View {
                 Spacer()
                 if !item.steps.isEmpty {
                     let count = item.steps.count
-                    let done = finished
+                    let done = item.completedStepCount
                     Text("\(done) of \(count)").monospacedDigit().foregroundStyle(Ink.green)
                         .accessibilityLabel("\(done) of \(count) steps complete")
                     Capsule().fill(Ink.mint.opacity(0.16))

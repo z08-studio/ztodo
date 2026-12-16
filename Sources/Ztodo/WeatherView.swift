@@ -306,7 +306,7 @@ struct WeatherPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Location access is off", systemImage: "location.slash")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.amber)
-                Text("Enter a city or allow Ztodo in System Settings → Privacy & Security → Location Services.")
+                Text("Enter a city or allow \(AppBrand.name) in System Settings → Privacy & Security → Location Services.")
                     .font(.callout).foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try again") { useLocation() }.buttonStyle(.link)

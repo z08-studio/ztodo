@@ -1,68 +1,70 @@
 import SwiftUI
 
 struct TimerInputField: View {
-    static let examples = "50 mins or +5mins"
-    static let helpText = "Type 50 mins to set the timer or +5mins to add time, then press Return."
+    static let helpText = "Type 25 for a new 25-minute timer or +5 to extend this one, then press Return."
 
     let model: CountdownModel
     @Binding var input: String
-    @Binding var invalid: Bool
     @FocusState.Binding var focused: Bool
-    var compact = false
+    let width: CGFloat
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    private var prompt: String {
+        if focused { return width >= 200 ? "25 to set, +5 to add" : "25 or +5" }
+        if model.active { return width >= 156 ? "New timer or +5" : "25 or +5" }
+        return width >= 156 ? "Enter minutes" : "Minutes"
+    }
+
+    private var actionTitle: String {
+        if input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("+") { return "Add" }
+        if model.active { return "New" }
+        return model.preferences.startOnEntry ? "Start" : "Set"
+    }
 
     var body: some View {
-        TextField(compact ? "50 mins" : Self.examples, text: $input)
-            .textFieldStyle(.plain)
-            .focused($focused)
-            .accessibilityLabel("Set or add minutes")
-            .help(Self.helpText)
-            .onChange(of: input) { _, _ in invalid = false }
-            .onExitCommand {
-                clear()
-                focused = false
+        HStack(spacing: 5) {
+            if width >= 160 {
+                Image(systemName: "timer")
+                    .foregroundStyle(focused ? Ink.blue : Ink.muted)
+                    .accessibilityHidden(true)
+                    .onTapGesture { focused = true }
             }
-            .onSubmit {
-                guard !input.isEmpty else { return }
-                guard model.submit(input) else {
-                    invalid = true
-                    focused = true
-                    return
+            TextField("Set or add minutes", text: $input, prompt: Text(prompt).foregroundColor(Ink.muted))
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onExitCommand(perform: cancel)
+                .onSubmit(submit)
+            if input.isEmpty && focused {
+                Button(action: cancel) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Ink.muted)
+                        .frame(width: 20, height: 24).contentShape(Rectangle())
                 }
-                clear()
-                focused = false
-            }
-    }
-
-    private func clear() {
-        input = ""
-        invalid = false
-    }
-}
-
-struct TimerPresets: View {
-    let model: CountdownModel
-    let onSelect: () -> Void
-
-    var body: some View {
-        let history = model.durations
-        if !history.suggested.isEmpty {
-            Section("Your times") { choices(history.suggested) }
-        }
-        Section("Presets") { choices(history.otherPresets) }
-        if model.active && !model.finished {
-            Divider()
-            Button("Add 5 Minutes") { model.addFiveMinutes() }
-                .disabled(!model.canAddFiveMinutes)
-        }
-    }
-
-    private func choices(_ values: [Int]) -> some View {
-        ForEach(values, id: \.self) { seconds in
-            Button(TimerDurations.spoken(seconds)) {
-                model.chooseDuration(seconds)
-                onSelect()
+                .accessibilityLabel("Cancel time entry")
+            } else if !input.isEmpty {
+                Button(action: submit) {
+                    HStack(spacing: 4) {
+                        Text(actionTitle)
+                        if width >= 155 { Image(systemName: "return") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Ink.blue)
+                    .padding(.horizontal, 7).frame(height: 21)
+                    .background(Ink.soft, in: Capsule())
+                }
+                .fixedSize()
+                .accessibilityHint(Self.helpText)
+            } else if width >= 145 {
+                Image(systemName: "return")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Ink.muted)
+                    .frame(width: 20).accessibilityHidden(true)
+                    .onTapGesture { focused = true }
             }
         }
+        .buttonStyle(.plain)
+        .font(.system(size: 13))
+        .help(Self.helpText)
     }
 }
 

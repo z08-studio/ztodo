@@ -21,12 +21,27 @@ public struct Countdown: Codable, Equatable, Sendable {
     private var adjustedDuration: Int?
     public var sessionDuration: Int { adjustedDuration ?? duration }
     public private(set) var phase = Phase.ready
-    public private(set) var links: [CountdownLink] = []
+    // At zero the session can still be extended, but its rows lose their highlights.
+    public private(set) var sessionLinks: [CountdownLink] = []
+    public var links: [CountdownLink] { phase == .finished ? [] : sessionLinks }
     public var linksFull: Bool { links.count >= Self.linkLimit }
 
     public init() {}
 
-    private enum CodingKeys: CodingKey { case duration, isInterval, adjustedDuration, phase, links }
+    private enum CodingKeys: CodingKey {
+        case duration, isInterval, adjustedDuration, phase, links, resumableLinks
+        case link // Legacy single selection
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(duration, forKey: .duration)
+        try values.encode(isInterval, forKey: .isInterval)
+        try values.encodeIfPresent(adjustedDuration, forKey: .adjustedDuration)
+        try values.encode(phase, forKey: .phase)
+        try values.encode(links, forKey: .links)
+        if phase == .finished { try values.encode(sessionLinks, forKey: .resumableLinks) }
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -34,25 +49,19 @@ public struct Countdown: Codable, Equatable, Sendable {
         isInterval = try values.decodeIfPresent(Bool.self, forKey: .isInterval) ?? (duration % 60 == 0)
         adjustedDuration = try values.decodeIfPresent(Int.self, forKey: .adjustedDuration)
         phase = try values.decode(Phase.self, forKey: .phase)
-        // Older versions kept the previous run's links even at zero.
-        guard phase != .finished else { return }
-        if let saved = try values.decodeIfPresent([CountdownLink].self, forKey: .links) {
+        // Ignore stale active links in a finished countdown from an older version.
+        let key: CodingKeys = phase == .finished ? .resumableLinks : .links
+        if let saved = try values.decodeIfPresent([CountdownLink].self, forKey: key) {
             // Older versions allowed unlimited links. Keep the first distinct selections in order.
-            for id in saved {
-                addLink(id)
-                if linksFull { break }
+            for id in saved where !sessionLinks.contains(id) {
+                sessionLinks.append(id)
+                if sessionLinks.count == Self.linkLimit { break }
             }
-        } else {
-            // Older countdowns stored a single optional task or step.
-            enum LegacyKey: CodingKey { case link }
-            let previous = try decoder.container(keyedBy: LegacyKey.self)
-            if let link = try previous.decodeIfPresent(CountdownLink.self, forKey: .link) {
-                links = [link]
-            }
+        } else if phase != .finished, let link = try values.decodeIfPresent(CountdownLink.self, forKey: .link) {
+            sessionLinks = [link]
         }
     }
 
-    /// An already linked step can still start its scheduled countdown when all slots are taken.
     public func canLink(_ id: CountdownLink) -> Bool {
         !linksFull || links.contains(id)
     }
@@ -61,14 +70,14 @@ public struct Countdown: Codable, Equatable, Sendable {
         guard !linksFull, !links.contains(id) else { return false }
         // A new selection after the alert prepares the next run without starting it.
         if phase == .finished { reset() }
-        links.append(id)
+        sessionLinks.append(id)
         return true
     }
 
     @discardableResult public mutating func removeLinks(where shouldRemove: (CountdownLink) -> Bool) -> Bool {
-        let count = links.count
-        links.removeAll(where: shouldRemove)
-        return links.count != count
+        let count = sessionLinks.count
+        sessionLinks.removeAll(where: shouldRemove)
+        return sessionLinks.count != count
     }
 
     public var deadline: Date? {
@@ -97,8 +106,7 @@ public struct Countdown: Codable, Equatable, Sendable {
     public mutating func toggle(at now: Date) {
         switch phase {
         case .ready, .finished:
-            adjustedDuration = nil
-            phase = .running(until: now.addingTimeInterval(Double(duration)))
+            prepare(seconds: duration, interval: isInterval, deadline: now.addingTimeInterval(Double(duration)))
         case .running(let end):
             if !finishIfDue(at: now) { phase = .paused(remaining: end.timeIntervalSince(now)) }
         case .paused(let remaining):
@@ -109,6 +117,7 @@ public struct Countdown: Codable, Equatable, Sendable {
     public mutating func reset() {
         adjustedDuration = nil
         phase = .ready
+        sessionLinks.removeAll()
     }
 
     // Only the transition to finished should alert. Delayed ticks never extend a countdown.
@@ -116,18 +125,13 @@ public struct Countdown: Codable, Equatable, Sendable {
     public mutating func finishIfDue(at now: Date) -> Bool {
         guard let deadline, now >= deadline else { return false }
         phase = .finished
-        links.removeAll()
         return true
     }
 
     public mutating func set(until target: Date, at now: Date, start: Bool) -> Bool {
         let interval = target.timeIntervalSince(now)
         guard interval > 0, interval <= Double(Self.limit) else { return false }
-        finishIfDue(at: now)
-        duration = Int(ceil(interval))
-        isInterval = false
-        adjustedDuration = nil
-        phase = start ? .running(until: target) : .ready
+        prepare(seconds: Int(ceil(interval)), interval: false, deadline: start ? target : nil)
         return true
     }
 
@@ -135,7 +139,7 @@ public struct Countdown: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func set(_ input: String, at now: Date, start: Bool) -> Bool {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let match = text.wholeMatch(of: /(\+?)([0-9]+) ?mins/),
+        guard let match = text.wholeMatch(of: /(\+?)([0-9]+)(?: ?mins)?/),
               let minutes = Int(match.2), (1...(Self.limit / 60)).contains(minutes) else { return false }
         if match.1.isEmpty {
             return set(seconds: minutes * 60, at: now, start: start)
@@ -145,12 +149,18 @@ public struct Countdown: Codable, Equatable, Sendable {
 
     public mutating func set(seconds: Int, at now: Date, start: Bool) -> Bool {
         guard (1...Self.limit).contains(seconds) else { return false }
-        finishIfDue(at: now)
+        prepare(seconds: seconds, interval: true, deadline: start ? now.addingTimeInterval(Double(seconds)) : nil)
+        return true
+    }
+
+    private mutating func prepare(seconds: Int, interval: Bool, deadline: Date?) {
+        // Selections made before pressing Play belong to this first run.
+        // Replacing a running, paused or expired countdown starts a new one.
+        if phase != .ready { sessionLinks.removeAll() }
         adjustedDuration = nil
         duration = seconds
-        isInterval = true
-        phase = start ? .running(until: now.addingTimeInterval(Double(seconds))) : .ready
-        return true
+        isInterval = interval
+        phase = deadline.map { .running(until: $0) } ?? .ready
     }
 
     public mutating func extend(by seconds: Int, at now: Date, start: Bool) -> Bool {
@@ -158,17 +168,13 @@ public struct Countdown: Codable, Equatable, Sendable {
         guard seconds > 0, revised <= Double(Self.limit) else { return false }
         finishIfDue(at: now)
         switch phase {
-        case .running, .paused:
-            adjustedDuration = max(Int(ceil(revised)), sessionDuration + seconds)
-            phase = deadline == nil ? .paused(remaining: revised) : .running(until: now.addingTimeInterval(revised))
         case .ready:
             duration = Int(revised)
             isInterval = false
-        case .finished:
-            adjustedDuration = nil
-            duration = seconds
-            isInterval = false
-            phase = start ? .running(until: now.addingTimeInterval(revised)) : .ready
+        case .running, .paused, .finished:
+            let run = deadline != nil || (phase == .finished && start)
+            adjustedDuration = max(Int(ceil(revised)), sessionDuration + seconds)
+            phase = run ? .running(until: now.addingTimeInterval(revised)) : .paused(remaining: revised)
         }
         return true
     }

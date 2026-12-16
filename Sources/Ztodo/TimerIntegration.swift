@@ -43,7 +43,7 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
         if model.running && prefs.preventSleep {
             if activity == nil {
                 activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
-                                                                 reason: "Running a Ztodo countdown")
+                                                                 reason: "Running a \(AppBrand.name) countdown")
             }
         } else if let activity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -100,7 +100,7 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         guard Bundle.main.bundleURL.pathExtension == "app" else {
-            model.notificationError = "Open Ztodo.app to enable notifications."
+            model.notificationError = "Open \(AppBrand.name).app to enable notifications."
             return
         }
         // Don't cancel a notification at the moment it is due for delivery.
@@ -116,14 +116,14 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
                 let granted = try await center.requestAuthorization(options: [.alert])
                 try Task.checkCancellation()
                 guard granted else {
-                    model.notificationError = "Allow Ztodo in System Settings → Notifications."
+                    model.notificationError = "Allow \(AppBrand.name) in System Settings → Notifications."
                     return
                 }
                 model.notificationError = nil
                 guard let deadline, deadline.timeIntervalSinceNow > 0 else { return }
                 let content = UNMutableNotificationContent()
                 content.title = "Time’s up"
-                content.body = "Your Ztodo countdown has finished."
+                content.body = "Your \(AppBrand.name) countdown has finished."
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, deadline.timeIntervalSinceNow),
                                                                  repeats: false)
                 try await center.add(UNNotificationRequest(identifier: notificationID, content: content, trigger: trigger))

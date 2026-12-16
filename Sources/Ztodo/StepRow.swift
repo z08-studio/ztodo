@@ -16,7 +16,6 @@ struct StepRow: View {
         var id: Self { self }
     }
 
-    private var closed: Bool { item.isDone || step.isDone }
     private var entry: PlanEntry { PlanEntry(item, step: step) }
     private var day: Day? { step.day(in: workspace.schedule.calendar) }
     private var index: Int? { item.steps.firstIndex { $0.id == step.id } }
@@ -34,12 +33,16 @@ struct StepRow: View {
                         .foregroundStyle(step.isDone ? Ink.muted : Ink.text)
                         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                     HStack(spacing: 4) {
+                        if let status = workspace.timer.linkStatus(for: entry.id) {
+                            TimerLinkTrack(timer: workspace.timer, status: status)
+                            TimerLinkAction(workspace: workspace, id: entry.id, style: .icon)
+                        }
                         if notesVisible || !step.notes.isEmpty {
                             IconButton("note.text", notesVisible ? "Hide step notes" : "Show step notes",
                                        color: Ink.amber, action: toggleNotes)
                                 .accessibilityLabel(notesVisible ? "Hide notes for \(step.title)" : "Show notes for \(step.title)")
                         }
-                        if !closed || step.time != nil { planning }
+                        if entry.isOpen || step.time != nil { planning }
                     }
                     .fixedSize()
                 }
@@ -91,7 +94,7 @@ struct StepRow: View {
             Button("Cancel", role: .cancel) {}
             Button("Start New Timer") { countDownToStep() }
         } message: {
-            Text("This will replace the remaining time with a countdown to the scheduled step.")
+            Text("This will start a new countdown linked only to this step.")
         }
     }
 
@@ -102,7 +105,7 @@ struct StepRow: View {
     private var planning: some View {
         let status = StepPlanStatus(step: step, workspace: workspace)
         return Menu {
-            if !closed {
+            if entry.isOpen {
                 TaskPlanActions(workspace: workspace, entry: entry, style: .menu)
                 Divider()
                 if step.time == nil {
@@ -133,15 +136,18 @@ struct StepRow: View {
         Menu {
             Button(notesVisible ? "Hide Notes" : step.notes.isEmpty ? "Add Notes" : "Show Notes",
                    systemImage: "note.text", action: toggleNotes)
-            if closed && step.time == nil { timeAction }
-            Divider()
-            TimerLinkAction(workspace: workspace, id: entry.id)
-            if let date = step.time, !step.isDone, date > Date(), date.timeIntervalSinceNow <= Double(Countdown.limit) {
-                Button("Count Down to \(workspace.timeLabel(date))") {
-                    if workspace.timer.active && !workspace.timer.finished { replaceTimer = true }
-                    else { countDownToStep() }
+            if entry.isOpen {
+                Divider()
+                TimerLinkAction(workspace: workspace, id: entry.id)
+                if let date = step.time, date > Date(), date.timeIntervalSinceNow <= Double(Countdown.limit) {
+                    Button("Count Down to \(workspace.timeLabel(date))") {
+                        if workspace.timer.active && !workspace.timer.finished { replaceTimer = true }
+                        else { countDownToStep() }
+                    }
+                    .disabled(!workspace.timer.canStartCountdown(to: entry.id))
                 }
-                .disabled(!workspace.timer.canLink(entry.id))
+            } else if step.time == nil {
+                timeAction
             }
             Divider()
             if let index {
@@ -158,12 +164,13 @@ struct StepRow: View {
                 .contentShape(Rectangle())
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
-        .actionHint("Step options · Notes, timer, move or delete")
+        .actionHint(entry.isOpen ? "Step options · Notes, timer, move or delete" : "Step options · Notes, move or delete")
         .accessibilityLabel("Options for \(step.title)")
     }
 
     private func countDownToStep() {
-        guard workspace.timer.canLink(entry.id) else {
+        guard workspace.planner.entry(for: entry.id)?.isOpen == true else { return }
+        guard workspace.timer.canStartCountdown(to: entry.id) else {
             workspace.message(CountdownModel.linkLimitMessage)
             return
         }

@@ -93,7 +93,7 @@ private struct CalendarSheet: View {
                 }
             }
             .disabled(saving)
-            Text("Adds a one-time copy of the title and time. Notes stay private. Later changes in Ztodo won’t update the event.")
+            Text("Adds a one-time copy of the title and time. Notes stay private. Later changes in \(AppBrand.name) won’t update the event.")
                 .fixedSize(horizontal: false, vertical: true)
                 .font(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(Ink.danger) }

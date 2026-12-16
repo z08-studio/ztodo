@@ -3,7 +3,7 @@ app:
 	./Scripts/build-app.sh
 
 run: app
-	open Ztodo.app
+	open zTodo.app
 
 test:
 	swift test

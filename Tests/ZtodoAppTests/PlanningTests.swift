@@ -5,15 +5,14 @@ import ZtodoCore
 
 @MainActor
 struct PlanningTests {
+    private let fixture: WorkspaceFixture
+
+    init() throws {
+        fixture = try WorkspaceFixture()
+    }
+
     private func withWorkspace(_ check: (Workspace) throws -> Void) throws {
-        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        let defaults = try #require(UserDefaults(suiteName: folder.lastPathComponent))
-        defer {
-            try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: folder.lastPathComponent)
-        }
-        let workspace = Workspace(storage: Storage(url: folder.appending(path: "tasks.json")),
-                                  timer: CountdownModel(defaults: defaults), defaults: defaults)
+        let workspace = fixture.launch()
         try check(workspace)
         #expect(workspace.flush())
         #expect(try workspace.storage.load() == workspace.planner)
@@ -116,16 +115,54 @@ struct PlanningTests {
         }
     }
 
-    @Test func eachPlannerSectionRemembersCompletedVisibilityAcrossLaunches() throws {
-        let name = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let storage = Storage(url: URL.temporaryDirectory.appending(path: name))
-        func launch() -> Workspace {
-            Workspace(storage: storage, timer: CountdownModel(defaults: defaults), defaults: defaults)
-        }
+    @Test func taskCompletionChimeLoadsAtItsOriginalVolume() throws {
+        let sound = try #require(AppDelegate.makeTaskCompletionSound())
+        #expect(abs(sound.duration - 1.15) < 0.01)
+        #expect(sound.volume == 1)
+        #expect(!sound.loops)
+    }
 
-        let first = launch()
+    @Test func onlyCompletingATaskPlaysOneSound() throws {
+        try withWorkspace { model in
+            var plays = 0
+            model.playTaskCompletionSound = { plays += 1 }
+            var task = Todo("Review")
+            task.steps = [Step("Read")]
+            var repeating = Todo("Plan")
+            repeating.repeatEvery(.daily, starting: model.schedule.today)
+            model.planner.items = [task, repeating]
+
+            model.toggle(PlanEntry(task, step: task.steps[0]))
+            #expect(plays == 0)
+            let row = PlanEntry(task)
+            model.toggle(row)
+            #expect(plays == 1)
+            model.toggle(row) // Reopen using the same row snapshot.
+            model.toggle(Todo("Missing"))
+            #expect(plays == 1)
+
+            model.toggle(repeating)
+            #expect(model.planner.items.count == 3)
+            #expect(plays == 2)
+            model.taskCompletionSoundEnabled = false
+            model.toggle(task)
+            #expect(model.planner.items[0].isDone)
+            #expect(plays == 2)
+        }
+    }
+
+    @Test func taskCompletionSoundPreferenceSurvivesRelaunch() {
+        let first = fixture.launch()
+        #expect(first.taskCompletionSoundEnabled)
+        first.taskCompletionSoundEnabled = false
+        let second = fixture.launch()
+        #expect(!second.taskCompletionSoundEnabled)
+        second.taskCompletionSoundEnabled = true
+        #expect(fixture.launch().taskCompletionSoundEnabled)
+    }
+
+    @Test func eachPlannerSectionRemembersCompletedVisibilityAcrossLaunches() {
+        let first = fixture.launch()
         #expect(!first.showCompleted)
         first.toggleCompletedVisibility()
         first.select(.week)
@@ -136,7 +173,7 @@ struct PlanningTests {
         first.select(.today)
         #expect(first.showCompleted)
 
-        let second = launch()
+        let second = fixture.launch()
         #expect(second.showCompleted)
         second.select(.week)
         #expect(second.showCompleted)
@@ -144,13 +181,13 @@ struct PlanningTests {
         second.select(.tasks)
         #expect(!second.showCompleted)
         second.toggleCompletedVisibility()
-        let third = launch()
+        let third = fixture.launch()
         #expect(third.showCompleted)
         third.select(.week)
         #expect(!third.showCompleted)
         third.select(.tasks)
         #expect(third.showCompleted)
-        #expect(!FileManager.default.fileExists(atPath: storage.url.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.storage.url.path))
     }
 
     @Test func collapsingCompletedOnlyDismissesDetailsForHiddenRows() throws {
@@ -471,7 +508,116 @@ struct PlanningTests {
         }
     }
 
-    @Test func timerLinksRevealHiddenCompletionsAndFallBackToTheLibraryWithoutChangingPreferences() throws {
+    @Test func completingTheLastLinkedTaskResetsSilentlyAndReopeningLeavesItUnlinked() throws {
+        try withWorkspace { model in
+            let item = Todo("Send", day: model.schedule.today)
+            let other = Todo("Review")
+            let id = PlanID(taskID: item.id)
+            model.planner.items = [item, other]
+            let timer = model.timer
+            #expect(timer.submit("30 mins"))
+            let deadline = try #require(timer.clock.deadline)
+            model.toggle(other)
+            #expect(timer.clock.deadline == deadline)
+
+            model.linkTimer(to: id)
+            timer.synchronize(at: deadline.addingTimeInterval(-391))
+            #expect(timer.label == "06:31")
+            var alerts = 0, changes = 0, chimes = 0
+            timer.onChange = { changes += 1 }
+            timer.onFinish = { alerts += 1 }
+            model.playTaskCompletionSound = { chimes += 1 }
+            model.toggle(PlanEntry(item))
+            #expect(model.planner.entry(for: id)?.isDone == true)
+            #expect(timer.clock.phase == .ready)
+            #expect(timer.linkStatus(for: id) == nil)
+            #expect(timer.label == "30:00")
+            #expect(changes == 1 && chimes == 1 && alerts == 0)
+
+            model.toggle(item)
+            timer.synchronize(at: deadline)
+            #expect(!timer.active && timer.clock.links.isEmpty)
+            #expect(chimes == 1 && alerts == 0)
+        }
+    }
+
+    @Test func extendingAtZeroOnlyResumesItemsStillOpenInTheSameSession() throws {
+        try withWorkspace { model in
+            let timer = model.timer
+            let first = Todo("Write")
+            var second = Todo("Review")
+            second.steps = [Step("Proofread")]
+            let third = Todo("Send")
+            let a = PlanID(taskID: first.id)
+            let b = PlanID(taskID: second.id, stepID: second.steps[0].id)
+            let c = PlanID(taskID: third.id)
+            model.planner.items = [first, second, third]
+            for id in [a, b, c] { model.linkTimer(to: id) }
+            timer.chooseDuration(1500)
+            #expect(timer.clock.links == [a, b, c])
+            timer.synchronize(at: try #require(timer.clock.deadline))
+            #expect(model.linkedTimerEntries.isEmpty && timer.linkStatus(for: a) == nil)
+            model.toggle(second)
+            model.deleteTask(third.id)
+            timer.addFiveMinutes()
+            #expect(timer.running && timer.seconds == 300)
+            #expect(timer.clock.links == [a])
+            #expect(timer.durations.recent == [1500])
+
+            let end = try #require(timer.clock.deadline)
+            timer.unlink(a)
+            #expect(timer.clock.deadline == end && timer.clock.links.isEmpty)
+            timer.synchronize(at: end)
+            #expect(timer.submit("+10"))
+            #expect(timer.running && timer.seconds == 600 && timer.clock.links.isEmpty)
+            timer.reset()
+        }
+    }
+
+    @Test func replacingRunningOrPausedTimeWithHistoryClearsLinksWithoutCompletingTasks() throws {
+        try withWorkspace { model in
+            let task = Todo("Read", day: model.schedule.today)
+            let id = PlanID(taskID: task.id)
+            model.planner.items = [task]
+            let timer = model.timer
+            model.linkTimer(to: id)
+            #expect(timer.submit("25"))
+            #expect(timer.clock.links == [id])
+            timer.chooseDuration(1500)
+            #expect(timer.clock.links.isEmpty && timer.running)
+            model.linkTimer(to: id)
+            timer.toggle()
+            timer.preferences.startOnEntry = false
+            timer.chooseDuration(600)
+            #expect(timer.clock.phase == .ready && timer.clock.links.isEmpty)
+            #expect(model.planner.items == [task])
+        }
+    }
+
+    @Test func closingAParentPreservesStepProgressButDisablesUnfinishedStepsUntilReopened() throws {
+        try withWorkspace { model in
+            var task = Todo("Report")
+            task.steps = [Step("Draft"), Step("Publish")]
+            task.steps[0].isDone = true
+            model.planner.items = [task]
+            let step = PlanID(taskID: task.id, stepID: task.steps[1].id)
+            model.toggle(task)
+            let retired = try #require(model.planner.entry(for: step))
+            #expect(!retired.isDone && !retired.isOpen)
+            #expect(retired.task.completedStepCount == 1)
+            model.addExisting(step)
+            model.linkTimer(to: step)
+            #expect(model.planner.entry(for: step) == retired)
+            #expect(model.timer.clock.sessionLinks.isEmpty)
+
+            model.toggle(task)
+            model.linkTimer(to: step)
+            #expect(model.timer.clock.links == [step])
+            #expect(model.planner.items[0].completedStepCount == 1)
+        }
+    }
+
+    @Test func completingLinkedTasksRetiresTheirStepsWithoutRevealingHistory() throws {
         try withWorkspace { model in
             var parent = Todo("Project")
             parent.steps = [Step("Draft")]
@@ -481,14 +627,24 @@ struct PlanningTests {
             let task = PlanID(taskID: done.id)
             model.linkTimer(to: task)
             model.linkTimer(to: step)
+            #expect(model.timer.submit("30 mins"))
+            let deadline = try #require(model.timer.clock.deadline)
             model.toggle(done)
+            #expect(model.timer.clock.links == [step])
+            #expect(model.timer.clock.deadline == deadline)
+            model.showTimerLink(step)
+            #expect(model.section == .tasks && model.selectedEntryID == step)
             model.toggle(parent)
             let saved = model.planner
+            #expect(model.timer.clock.links.isEmpty)
+            #expect(model.timer.clock.phase == .ready)
+            #expect(model.planner.entry(for: step)?.isDone == false)
+            model.linkTimer(to: task)
+            model.linkTimer(to: step)
+            #expect(model.linkedTimerEntries.isEmpty)
             model.showTimerLink(task)
-            #expect(model.section == .today && model.showCompleted && model.selectedRowID == task)
             model.showTimerLink(step)
-            #expect(model.section == .tasks && model.showCompleted)
-            #expect(model.selectedEntryID == step && model.selectedRowID == PlanID(taskID: parent.id))
+            #expect(model.section == .tasks && !model.showCompleted && model.selectedEntryID == nil)
             model.select(.today)
             #expect(!model.showCompleted)
             model.select(.tasks)
@@ -497,7 +653,7 @@ struct PlanningTests {
         }
     }
 
-    @Test func linkedItemsReflectRowChangesIndependentlyOfSearchAndCompletionVisibility() throws {
+    @Test func completingAStepPreservesOtherLinksAndPausedTimeDuringSearch() throws {
         try withWorkspace { model in
             var task = Todo("Publish", day: model.schedule.today)
             task.steps = [Step("校对")]
@@ -510,15 +666,17 @@ struct PlanningTests {
             #expect(model.linkedTimerEntries.isEmpty)
             model.linkTimer(to: review)
             model.linkTimer(to: step)
+            #expect(model.timer.submit("10 mins"))
+            model.timer.toggle()
+            let paused = model.timer.clock.phase
             model.toggle(try #require(model.planner.entry(for: step)))
-            #expect(model.linkedTimerEntries.map(\.id) == [review, step])
-            #expect(model.linkedTimerEntries.last?.isDone == true)
+            #expect(model.linkedTimerEntries.map(\.id) == [review])
+            #expect(model.timer.clock.phase == paused)
             #expect(!model.showCompleted && model.query == "Publish")
             #expect(model.selectedTaskID == task.id && model.section == .today)
-            model.timer.unlink(step)
-            #expect(model.linkedTimerEntries.map(\.title) == ["Review"])
-            model.timer.unlink(review)
+            model.toggle(other)
             #expect(model.linkedTimerEntries.isEmpty)
+            #expect(model.timer.clock.phase == .ready)
         }
     }
 
@@ -563,10 +721,15 @@ struct PlanningTests {
             #expect(!checked.task.isDone)
             #expect(checked.task.listID == list.id)
             #expect(model.planner.items.count == 1)
-            #expect(model.linkedTimerEntries == [checked])
+            #expect(model.linkedTimerEntries.isEmpty)
+            model.linkTimer(to: id)
+            #expect(model.timer.clock.links.isEmpty)
             #expect(!model.showCompleted)
             model.toggle(checked)
             #expect(model.planner.entry(for: id)?.isDone == false)
+            #expect(model.timer.clock.links.isEmpty)
+            model.linkTimer(to: id)
+            #expect(model.timer.clock.links == [id])
             model.planner.items[0].steps.removeFirst()
             model.checkVisibility(parent.id)
             #expect(model.timer.clock.links.isEmpty)

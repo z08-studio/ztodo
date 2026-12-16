@@ -99,6 +99,7 @@ public struct Todo: Identifiable, Equatable, Codable, Sendable {
     private var repeatAnchor: Day?
     private var repeatPattern: Recurrence?
     public var steps: [Step] = []
+    public var completedStepCount: Int { steps.count(where: \.isDone) }
     public fileprivate(set) var completedAt: Date?
     public var isDone: Bool { completedAt != nil }
 

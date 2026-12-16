@@ -2,13 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration="${1:-release}"
-swift build -c "$configuration" --product Ztodo
+product="$(plutil -extract CFBundleExecutable raw -o - Packaging/Info.plist)"
+swift build -c "$configuration" --product "$product"
 bin="$(swift build -c "$configuration" --show-bin-path)"
 stage="$(mktemp -d "$PWD/.build/packaging.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Ztodo.app"
+app="$stage/$product.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$bin/Ztodo" "$app/Contents/MacOS/Ztodo"
+install -m 755 "$bin/$product" "$app/Contents/MacOS/$product"
+install -m 644 Sources/Ztodo/Resources/TaskCompletion.wav "$app/Contents/Resources/"
 cp Packaging/Info.plist "$app/Contents/Info.plist"
 # Optional public IDs for distribution. Local builds can set these in Calendar Settings.
 if [[ -n "${ZTODO_GOOGLE_CLIENT_ID:-}" ]]; then
@@ -26,10 +28,11 @@ if [[ -n "${ZTODO_MICROSOFT_CLIENT_ID:-}" ]]; then
     plutil -insert ZtodoMicrosoftClientID -string "$ZTODO_MICROSOFT_CLIENT_ID" "$app/Contents/Info.plist"
 fi
 plutil -lint "$app/Contents/Info.plist"
-swift Scripts/icon.swift "$stage/Ztodo.iconset"
-iconutil -c icns "$stage/Ztodo.iconset" -o "$app/Contents/Resources/Ztodo.icns"
+swift Scripts/icon.swift "$stage/$product.iconset"
+iconutil -c icns "$stage/$product.iconset" -o "$app/Contents/Resources/$product.icns"
 codesign --force --sign "${CODE_SIGN_IDENTITY:--}" --timestamp=none "$app"
 codesign --verify --strict "$app"
-if [[ -d Ztodo.app ]]; then mv Ztodo.app "$stage/previous.app"; fi
-mv "$app" "$PWD/Ztodo.app"
-echo "Built $PWD/Ztodo.app"
+destination="$PWD/$product.app"
+if [[ -d "$destination" ]]; then mv "$destination" "$stage/previous.app"; fi
+mv "$app" "$destination"
+echo "Built $destination"

@@ -20,6 +20,9 @@ enum Ink {
     static let violet = pair(0x6C45BF, 0xC7ACFF)
     static let timerViolet = pair(0x734BE0, 0xC7ACFF)
     static let amber = pair(0x9E4C03, 0xFFBE75)
+    static let coral = pair(0xB2461A, 0xFFB288)
+    static let breakFill = LinearGradient(colors: [pair(0xF58C48, 0xE57641), pair(0xE65D47, 0xCA5347)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing)
     static let sun = pair(0xF48A15, 0xFFBD58)
     static let highlight = Color.white.opacity(0.62)
     static let shadow = pair(0x243B84, 0x030614)
@@ -73,28 +76,28 @@ struct TitleControls: View {
     let workspace: Workspace
 
     var body: some View {
-        let timer = workspace.timer
+        let timer = workspace.timer.current
         HStack(spacing: 2) {
             if !workspace.hasInlineTimer && (timer.active || !timer.clock.links.isEmpty) {
                 if workspace.loadError == nil {
                     Button(action: workspace.revealCountdown) {
                         HStack(spacing: 4) {
                             if case .paused = timer.clock.phase { Image(systemName: "pause.circle") }
-                            else { Image(systemName: "timer") }
+                            else { Image(systemName: timer.mode == .break ? "cup.and.saucer.fill" : "timer") }
                             if timer.active { Text(timer.label).monospacedDigit() }
                         }
                         .font(.system(size: 12.5, weight: .medium))
                         .padding(.horizontal, 5).frame(height: 24)
-                        .foregroundStyle(timer.finished ? Ink.danger : Ink.blue)
+                        .foregroundStyle(timer.finished ? Ink.danger : timer.mode == .break ? Ink.coral : Ink.blue)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Show timer in Today")
+                    .accessibilityLabel("Show \(timer.mode.rawValue) in Today")
                     .accessibilityValue(timer.active ? timer.label : "")
-                    .actionHint("Show timer in Today")
+                    .actionHint("Show \(timer.mode.rawValue) in Today")
                 }
                 if timer.finished {
-                    IconButton("xmark.circle", "Dismiss timer alert", color: Ink.danger) { timer.reset() }
+                    IconButton("xmark.circle", "Dismiss timer alert", color: Ink.danger) { workspace.timer.reset(timer.mode) }
                 }
             }
             IconButton(workspace.floats ? "pin.fill" : "pin",

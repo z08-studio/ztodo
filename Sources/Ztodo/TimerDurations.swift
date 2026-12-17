@@ -5,7 +5,8 @@ import ZtodoCore
 /// seconds only, with the most recent choice first to break frequency ties.
 struct TimerDurations {
     static let capacity = 50
-    private static let presets = [5, 15, 25, 45].map { $0 * 60 }
+    private static let presets = [10, 30, 45, 60].map { $0 * 60 }
+    static let breakPresets = [5, 10, 15, 20].map { $0 * 60 }
     private(set) var recent: [Int]
 
     init(recent: [Int] = []) {

@@ -124,7 +124,7 @@ struct TimerLinkAction: View {
     var body: some View {
         let status = workspace.timer.linkStatus(for: id)
         let name = id.stepID == nil ? "Task" : "Step"
-        let title = status == nil ? "Link Timer to \(name)" : "Unlink \(name) from Timer"
+        let title = status == nil ? "Link \(name) to Focus" : "Unlink \(name) from Focus"
         if style == .menu {
             Button(title, action: toggle)
         } else if let status {
@@ -138,10 +138,10 @@ struct TimerLinkAction: View {
             .fixedSize()
             .onHover { hovering = $0 }
             .onDisappear { hovering = false }
-            .actionHint("\(status.rawValue) · Unlink \(name.lowercased()) from this timer")
+            .actionHint("\(status.rawValue) · Unlink \(name.lowercased()) from Focus")
             .accessibilityLabel(title)
         } else {
-            let hint = "Link \(name.lowercased()) to this timer"
+            let hint = "Link \(name.lowercased()) to Focus"
             IconButton("timer", hint, color: Ink.muted, action: toggle)
                 .accessibilityLabel(title)
         }

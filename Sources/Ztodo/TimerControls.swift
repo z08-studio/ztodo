@@ -3,7 +3,9 @@ import SwiftUI
 struct TimerInputField: View {
     static let helpText = "Type 25 for a new 25-minute timer or +5 to extend this one, then press Return."
 
-    let model: CountdownModel
+    let session: TimerSession
+    let startOnEntry: Bool
+    let accent: Color
     @Binding var input: String
     @FocusState.Binding var focused: Bool
     let width: CGFloat
@@ -11,26 +13,27 @@ struct TimerInputField: View {
     let cancel: () -> Void
 
     private var prompt: String {
-        if focused { return width >= 200 ? "25 to set, +5 to add" : "25 or +5" }
-        if model.active { return width >= 156 ? "New timer or +5" : "25 or +5" }
+        let example = session.mode == .focus ? "25" : "10"
+        if focused { return width >= 200 ? "\(example) to set, +5 to add" : "\(example) or +5" }
+        if session.active { return width >= 156 ? "New timer or +5" : "\(example) or +5" }
         return width >= 156 ? "Enter minutes" : "Minutes"
     }
 
     private var actionTitle: String {
         if input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("+") { return "Add" }
-        if model.active { return "New" }
-        return model.preferences.startOnEntry ? "Start" : "Set"
+        if session.active { return "New" }
+        return startOnEntry ? "Start" : "Set"
     }
 
     var body: some View {
         HStack(spacing: 5) {
             if width >= 160 {
                 Image(systemName: "timer")
-                    .foregroundStyle(focused ? Ink.blue : Ink.muted)
+                    .foregroundStyle(focused ? accent : Ink.muted)
                     .accessibilityHidden(true)
                     .onTapGesture { focused = true }
             }
-            TextField("Set or add minutes", text: $input, prompt: Text(prompt).foregroundColor(Ink.muted))
+            TextField("Set or add \(session.mode.rawValue) minutes", text: $input, prompt: Text(prompt).foregroundColor(Ink.muted))
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onExitCommand(perform: cancel)
@@ -48,9 +51,9 @@ struct TimerInputField: View {
                         if width >= 155 { Image(systemName: "return") }
                     }
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Ink.blue)
+                    .foregroundStyle(accent)
                     .padding(.horizontal, 7).frame(height: 21)
-                    .background(Ink.soft, in: Capsule())
+                    .background(accent.opacity(0.10), in: Capsule())
                 }
                 .fixedSize()
                 .accessibilityHint(Self.helpText)
@@ -73,12 +76,17 @@ struct TimerSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingsGroup("Countdown") {
+            SettingsGroup("Focus and Break") {
+                Toggle("Automatically switch between Focus and Break", isOn: $model.autoSwitch)
                 Toggle("Start when a time is entered", isOn: $model.preferences.startOnEntry)
                 Toggle("Remember countdown when quitting", isOn: $model.preferences.remember)
                 Toggle("Keep Mac awake during countdown", isOn: $model.preferences.preventSleep)
             }
-            Text("In Today, click the countdown to enter a time. \(TimerInputField.helpText)")
+            Text(model.autoSwitch
+                 ? "At zero, the other timer starts automatically. The alert plays once."
+                 : "At zero, choose when to start the next timer. A break pauses Focus and keeps its linked items.")
+                .font(.system(size: 12)).foregroundStyle(Ink.muted)
+            Text(TimerInputField.helpText)
                 .font(.system(size: 12)).foregroundStyle(Ink.muted)
         }
         SettingsGroup("Display") {
@@ -93,6 +101,7 @@ struct TimerSettings: View {
             if !model.preferences.sound.isEmpty {
                 slider("Volume", value: $model.preferences.volume, range: 0...1)
                 Toggle("Repeat sound until dismissed", isOn: $model.preferences.loop)
+                    .disabled(model.autoSwitch)
             }
             Toggle("Bounce Dock icon", isOn: $model.preferences.bounce)
             Toggle("Show a macOS notification", isOn: $model.preferences.notify)

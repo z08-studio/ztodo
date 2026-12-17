@@ -13,14 +13,14 @@ struct TimerDurationTests {
 
     @Test func frequencyBeatsRecencyAndDefaultsFillOnlyUnusedSlots() {
         var history = TimerDurations()
-        #expect(history.quick == [300, 900, 1500, 2700])
+        #expect(history.quick == [600, 1800, 2700, 3600])
         #expect(history.recentChoices.isEmpty)
         for minutes in [10, 40, 10, 40, 10, 15, 40, 35] { history.record(minutes * 60) }
         #expect(history.quick == [2400, 600, 2100, 900])
         #expect(history.recentChoices == [2100, 2400, 900, 600])
         history.forget(2400)
         history.forget(2100)
-        #expect(history.quick == [600, 900, 300, 1500])
+        #expect(history.quick == [600, 900, 1800, 2700])
         #expect(history.recentChoices == [900, 600])
     }
 
@@ -72,7 +72,7 @@ struct TimerDurationTests {
         #expect(timer.durations.recent == [2400, 5400, 5400, 5400])
         timer.preferences.remember = false
         let restored = fixture.makeTimer()
-        #expect(restored.durations.quick == [5400, 2400, 300, 900])
+        #expect(restored.durations.quick == [5400, 2400, 600, 1800])
         #expect(restored.seconds == 1800)
         restored.preferences.startOnEntry = true
         let link = PlanID(taskID: UUID())
@@ -87,7 +87,7 @@ struct TimerDurationTests {
         #expect(restored.clock == running)
         let history = fixture.makeTimer().durations
         #expect(history.recentChoices == [150, 2400])
-        #expect(history.quick == [150, 2400, 300, 900])
+        #expect(history.quick == [150, 2400, 600, 1800])
         restored.reset()
     }
 

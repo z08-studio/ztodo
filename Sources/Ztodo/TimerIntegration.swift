@@ -1,7 +1,7 @@
 import AppKit
 import UserNotifications
 
-/// System indicators and alerts follow the same countdown even when Today isn't visible.
+/// The system indicators follow the active timer, while task rows always show Focus.
 @MainActor
 final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
     private let workspace: Workspace
@@ -10,7 +10,9 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
     private var sound: NSSound?
     private var activity: NSObjectProtocol?
     private var notificationTask: Task<Void, Never>?
-    private let notificationID = "studio.z08.ztodo.timer"
+    private let focusID = "studio.z08.ztodo.timer"
+    private let breakID = "studio.z08.ztodo.timer.break"
+    private var scheduledMode: TimerMode?
     private var scheduledDeadline: Date?
 
     init(workspace: Workspace) {
@@ -34,13 +36,13 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
         updateIndicators()
         updateNotification()
         let prefs = model.preferences
-        if !model.finished || prefs.sound.isEmpty || sound?.name != prefs.sound {
+        if !model.current.finished || prefs.sound.isEmpty || sound?.name != prefs.sound {
             sound?.stop()
             sound = nil
         }
         sound?.volume = Float(prefs.volume)
-        sound?.loops = prefs.loop
-        if model.running && prefs.preventSleep {
+        sound?.loops = model.shouldRepeatAlert
+        if model.current.running && prefs.preventSleep {
             if activity == nil {
                 activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
                                                                  reason: "Running a \(AppBrand.name) countdown")
@@ -52,20 +54,21 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func updateIndicators() {
-        if model.active && model.preferences.showMenuBar {
+        let timer = model.current
+        if timer.active && model.preferences.showMenuBar {
             if status == nil {
                 status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 status?.button?.target = self
                 status?.button?.action = #selector(revealCountdown)
-                status?.button?.toolTip = "Show timer in Today"
                 status?.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             }
-            status?.button?.title = model.label
+            status?.button?.toolTip = "Show \(timer.mode.rawValue) in Today"
+            status?.button?.title = "\(timer.mode.rawValue) \(timer.label)"
         } else if let status {
             NSStatusBar.system.removeStatusItem(status)
             self.status = nil
         }
-        let badge = model.active && model.preferences.showDock ? model.label : nil
+        let badge = timer.active && model.preferences.showDock ? timer.label : nil
         if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge }
     }
 
@@ -74,7 +77,7 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
         if !prefs.sound.isEmpty {
             sound = NSSound(named: NSSound.Name(prefs.sound))
             sound?.volume = Float(prefs.volume)
-            sound?.loops = prefs.loop
+            sound?.loops = model.shouldRepeatAlert
             sound?.play()
         }
         if prefs.bounce && !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
@@ -84,12 +87,16 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
         if !model.preferences.remember { cancelNotification() }
     }
 
-    private func cancelNotification() {
+    private func cancelNotification(keepingDue: Bool = false) {
         notificationTask?.cancel()
         notificationTask = nil
+        // An automatic handoff must not withdraw the previous timer's banner as it fires.
+        let keep = keepingDue && (scheduledDeadline ?? .distantFuture) <= Date() ? scheduledMode : nil
         scheduledDeadline = nil
+        scheduledMode = nil
         if Bundle.main.bundleURL.pathExtension == "app" {
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [notificationID])
+            let ids = keep == .focus ? [breakID] : keep == .break ? [focusID] : [focusID, breakID]
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         }
     }
 
@@ -104,11 +111,15 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         // Don't cancel a notification at the moment it is due for delivery.
-        if model.finished { return }
-        let deadline = model.clock.deadline
-        if scheduledDeadline == deadline && notificationTask != nil { return }
-        cancelNotification()
+        let timer = model.current
+        if timer.finished { return }
+        let deadline = timer.clock.deadline
+        let mode = timer.mode
+        if scheduledDeadline == deadline && scheduledMode == mode && notificationTask != nil { return }
+        cancelNotification(keepingDue: mode != scheduledMode)
         scheduledDeadline = deadline
+        scheduledMode = mode
+        let notificationID = mode == .focus ? focusID : breakID
         let center = UNUserNotificationCenter.current()
         notificationTask = Task { [weak self] in
             guard let self else { return }
@@ -122,8 +133,8 @@ final class TimerIntegration: NSObject, UNUserNotificationCenterDelegate {
                 model.notificationError = nil
                 guard let deadline, deadline.timeIntervalSinceNow > 0 else { return }
                 let content = UNMutableNotificationContent()
-                content.title = "Time’s up"
-                content.body = "Your \(AppBrand.name) countdown has finished."
+                content.title = mode == .focus ? "Focus complete" : "Break complete"
+                content.body = mode == .focus ? "Time for a break." : "Ready to focus again?"
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, deadline.timeIntervalSinceNow),
                                                                  repeats: false)
                 try await center.add(UNNotificationRequest(identifier: notificationID, content: content, trigger: trigger))

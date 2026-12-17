@@ -176,13 +176,18 @@ struct TaskBoard: View {
                 Text(workspace.title(for: workspace.section))
                     .font(.system(size: compact ? 18 : 22, weight: .bold, design: .rounded))
                     .lineLimit(1).accessibilityAddTraits(.isHeader)
+                    .layoutPriority(workspace.section == .today ? 1 : 0)
                 if width >= 460 && workspace.section == .today {
+                    let fullDate = width >= 610
                     Text(workspace.schedule.today.start(in: workspace.schedule.calendar)
-                        .formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                        .formatted(.dateTime.weekday(fullDate ? .wide : .abbreviated).month(fullDate ? .wide : .abbreviated).day()))
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Ink.muted).lineLimit(1)
+                        .foregroundStyle(Ink.muted).lineLimit(1).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
+                if workspace.section == .today {
+                    WeatherSummary(model: workspace.weather, width: width)
+                }
             }
             if let list = workspace.planner.lists.first(where: { $0.id == workspace.section.listID }) {
                 Menu {

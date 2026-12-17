@@ -52,14 +52,8 @@ private struct Sky: View {
 struct WeatherSummary: View {
     let model: WeatherModel
     let width: CGFloat
-    let expanded: Bool
-    let short: Bool
     @AppStorage("weatherUnit") private var unit = WeatherUnit.celsius
     @State private var showing = false
-
-    private var small: Bool { !expanded && (short || width < 240) }
-    private var roomy: Bool { expanded && width >= 405 && !short }
-    private var inset: CGFloat { expanded ? 18 : width > 240 ? 14 : 8 }
 
     var body: some View {
         Button { showing = true } label: {
@@ -71,8 +65,7 @@ struct WeatherSummary: View {
                 }
             }
             .lineLimit(1)
-            .padding(.leading, inset)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -99,8 +92,8 @@ struct WeatherSummary: View {
     private var placeholderTitle: String {
         if let city = model.city { return city.name }
         if model.locationIssue == .denied { return "Location off" }
-        if model.mode == .automatic && expanded { return "Local weather" }
-        return expanded ? "5-day forecast" : "Weather"
+        if model.mode == .automatic { return "Local weather" }
+        return "Weather"
     }
 
     private var placeholderAction: String {
@@ -110,90 +103,71 @@ struct WeatherSummary: View {
     }
 
     private var placeholder: some View {
-        HStack(spacing: expanded ? 16 : 8) {
-            if model.refreshTask != nil {
-                ProgressView().controlSize(.small)
-            } else {
-                Sky(2, size: expanded ? 40 : small ? 20 : 28)
+        HStack(spacing: 6) {
+            if model.refreshTask != nil || model.isLocating { ProgressView().controlSize(.small) }
+            else { Sky(2, size: 17) }
+            Text(width >= 420 ? placeholderTitle : "Weather")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.secondary)
+            if width >= 620 {
+                Text(placeholderAction).font(.callout).foregroundStyle(Ink.blue)
             }
-            VStack(alignment: .leading, spacing: small ? 2 : 5) {
-                Text(placeholderTitle)
-                    .font(.system(size: expanded ? 17 : 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Ink.text)
-                HStack(spacing: 4) {
-                    Text(placeholderAction)
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                }
-                .font(.system(size: small ? 11 : 13, weight: .medium)).foregroundStyle(Ink.blue)
-            }
-            .minimumScaleFactor(0.8)
+            chevron
         }
-        .frame(maxWidth: .infinity, alignment: expanded ? .center : .leading)
         .actionHint(model.city == nil ? "Use your current location or choose a city" : "View weather details")
     }
 
+    private var chevron: some View {
+        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Ink.muted)
+    }
+
     private func forecast(city: WeatherCity, report: WeatherForecast) -> some View {
-        let count = min(4, max(0, Int((width - inset - 114) / 48)))
-        let sky = Sky(report.code, day: report.isDay, size: roomy ? 37 : expanded ? 32 : small ? 18 : 22)
-        return HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: expanded ? 6 : 3) {
-                HStack(spacing: 4) {
-                    if expanded {
-                        Image(systemName: model.mode == .automatic ? "location.fill" : "mappin")
-                            .font(.system(size: 11)).foregroundStyle(Ink.blue)
-                    }
-                    Text(city.name).truncationMode(.tail)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                }
-                .font(.system(size: roomy ? 15 : expanded ? 14 : 12, weight: .semibold))
-                .foregroundStyle(Ink.secondary)
-                HStack(spacing: 4) {
-                    sky
-                    Text(unit.degrees(report.temperature) + (unit == .celsius ? "C" : "F"))
-                        .font(.system(size: roomy ? 30 : expanded ? 26 : small ? 15 : 18, weight: .bold, design: .rounded))
-                        .foregroundStyle(Ink.text).minimumScaleFactor(0.75)
-                    if model.failed {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.amber)
-                    }
-                }
-                if expanded {
+        HStack(spacing: width >= 1080 ? 20 : 12) {
+            HStack(spacing: 6) {
+                Sky(report.code, day: report.isDay, size: 18)
+                if width >= 390 {
+                    let name = Text(city.name)
                     ViewThatFits(in: .horizontal) {
-                        if let today = report.days.first, roomy {
-                            Text("\(sky.label) · \(unit.degrees(today.high)) / \(unit.degrees(today.low))")
-                                .fixedSize()
-                        }
-                        Text(sky.label).minimumScaleFactor(0.85)
+                        name.frame(maxWidth: 145, alignment: .leading).fixedSize()
+                        name
                     }
-                    .font(.system(size: roomy ? 13 : 12.5, weight: .medium)).foregroundStyle(Ink.secondary)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Ink.secondary)
                 }
+                Text(unit.degrees(report.temperature) + (unit == .celsius ? "C" : "F"))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(Ink.text).fixedSize()
+                if model.failed {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Ink.amber)
+                }
+                chevron
             }
             .actionHint(model.failed ? "Showing saved weather · Open to refresh" : "View five-day forecast or change location")
-            .frame(width: count > 0 ? min(176, (width - inset) * 0.34 + (count < 4 ? 24 : 0)) : nil,
-                   alignment: .leading)
-            ForEach(report.days.dropFirst().prefix(count)) { day in
-                VStack(spacing: roomy ? 9 : expanded ? 7 : 3) {
-                    Text(report.weekday(day))
-                        .font(.system(size: roomy ? 14 : expanded ? 12.5 : 11.5, weight: .medium))
-                        .foregroundStyle(Ink.secondary)
-                    if small {
-                        HStack(spacing: 3) {
-                            Sky(day.code, size: 14)
-                            Text(unit.degrees(day.high)).font(.system(size: 11, weight: .medium))
-                        }
-                    } else {
-                        Sky(day.code, size: roomy ? 25 : expanded ? 22 : 17)
-                        HStack(spacing: roomy ? 6 : 3) {
-                            Text(unit.degrees(day.high)).fontWeight(.semibold)
-                            Text(unit.degrees(day.low)).foregroundStyle(Ink.muted)
-                        }
-                        .font(.system(size: roomy ? 13.5 : expanded ? 12 : 11))
-                        .minimumScaleFactor(0.72)
-                    }
+            if width >= 700 {
+                ViewThatFits(in: .horizontal) {
+                    forecastDays(report, count: 4, lows: true)
+                    forecastDays(report, count: 4, lows: false)
+                    forecastDays(report, count: 2, lows: false)
+                    Color.clear.frame(width: 0, height: 1)
                 }
-                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func forecastDays(_ report: WeatherForecast, count: Int, lows: Bool) -> some View {
+        HStack(spacing: width >= 1080 ? 20 : 12) {
+            Rectangle().fill(Ink.border).frame(width: 1, height: 18)
+            ForEach(report.days.dropFirst().prefix(count)) { day in
+                HStack(spacing: 5) {
+                    Text(report.weekday(day)).foregroundStyle(Ink.muted)
+                    Sky(day.code, size: 14)
+                    Text(unit.degrees(day.high)).fontWeight(.semibold).foregroundStyle(Ink.secondary)
+                    if lows { Text(unit.degrees(day.low)).foregroundStyle(Ink.muted) }
+                }
                 .help("\(report.weekday(day)) · \(Sky(day.code, size: 16).label) · \(unit.degrees(day.high)) / \(unit.degrees(day.low))")
             }
         }
+        .font(.system(size: 12, weight: .medium)).fixedSize()
     }
 }
 

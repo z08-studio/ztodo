@@ -7,7 +7,7 @@ import ZtodoCore
 struct TodayOverviewTests {
     @Test func timerKeepsTheActionsAndFieldAlignedBesideTheClock() {
         for width: CGFloat in [346, 405, 575, 840] {
-            let layout = TimerLayout(width: width, expanded: true, short: false)
+            let layout = TimerLayout(width: width, short: false)
             #expect(layout.paired)
             #expect(layout.actionsWidth == layout.fieldWidth)
             #expect(layout.actionsWidth >= 150)
@@ -19,16 +19,32 @@ struct TodayOverviewTests {
     }
 
     @Test func timerReflowsWhenOpeningTheInspector() {
-        let narrow = TimerLayout(width: 216, expanded: false, short: true)
+        let narrow = TimerLayout(width: 216, short: true)
         #expect(narrow.stacked)
         #expect(narrow.fieldWidth >= 110)
         #expect(narrow.actionsWidth >= 96)
         #expect(narrow.recentPageSize == 1)
         #expect(narrow.actionsWidth + narrow.gap + narrow.fieldWidth == narrow.width)
 
-        let roomy = TimerLayout(width: 720, expanded: false, short: false)
-        #expect(roomy.inline)
-        #expect(roomy.controlsWidth + roomy.diameter < roomy.width)
+        let inspector = TodayLayout(width: 240, height: 360)
+        #expect(inspector.timer.popover && inspector.timer.mini)
+        #expect(inspector.timer.width >= 80)
+        #expect(inspector.timer.actionsWidth >= 200)
+    }
+
+    @Test func bothClocksAndTaskProgressFitTheBoardAtEveryBreakpoint() {
+        for width: CGFloat in [240, 299, 300, 360, 440, 480, 540, 600, 720, 900, 980, 1024, 1450, 2048] {
+            let layout = TodayLayout(width: width, height: 620)
+            let timer = layout.timer
+            let side = layout.margin + layout.inset + layout.gap + 1 + timer.width
+            #expect(abs(side * 2 + layout.progressWidth - width) < 0.001)
+            #expect(layout.progressWidth >= 42)
+            #expect(timer.actionsWidth >= 96)
+            #expect(timer.fieldWidth >= 110)
+            if !timer.popover { #expect(timer.controlsWidth <= timer.width) }
+            if width >= 600 { #expect(!timer.popover) }
+            if width >= 1024 { #expect(!timer.stacked) }
+        }
     }
 
     @Test func todayCountsEachPlannedEntryOnceAndKeepsHiddenCompletions() {

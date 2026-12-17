@@ -1,39 +1,36 @@
 import SwiftUI
 import ZtodoCore
 
-/// Keep the controls beside the clock when sharing a row with progress and weather.
-/// With an inspector open the timer can have a full row, or as little as 216 pt.
+/// Keep both timers visible, even with the task inspector open.
 struct TimerLayout {
     let width: CGFloat
-    let expanded: Bool
     let short: Bool
 
+    var popover: Bool { width < 216 }
+    var mini: Bool { width < 138 }
     var stacked: Bool { width < 336 }
-    var inline: Bool { !expanded && width >= 560 }
-    var paired: Bool { !stacked && !inline }
-    var compact: Bool { short || !expanded }
+    var paired: Bool { !stacked || popover }
+    var compact: Bool { short || stacked }
     var controlHeight: CGFloat { compact ? 28 : 32 }
     var gap: CGFloat { compact || width < 400 ? 6 : 8 }
     var controlsWidth: CGFloat {
+        if popover { return 230 }
         if stacked { return width }
-        if inline { return min(500, width * 0.61) }
         return min(272, width * 0.46)
     }
-    var fieldWidth: CGFloat {
-        if paired { return controlsWidth }
-        if stacked { return max(112, width * 0.5) }
-        return min(214, controlsWidth * 0.48)
-    }
+    var fieldWidth: CGFloat { paired ? controlsWidth : max(112, width * 0.5) }
     var actionsWidth: CGFloat { paired ? controlsWidth : controlsWidth - fieldWidth - gap }
     // Leave a 24 pt target at either end of the history row for paging.
     var recentPageSize: Int { max(1, Int((actionsWidth - 48 + gap) / (46 + gap))) }
     var diameter: CGFloat {
-        if stacked { return 40 }
-        if compact { return inline || width < 400 ? 50 : 58 }
+        if mini { return 32 }
+        if stacked { return short ? 38 : 46 }
+        if compact { return width < 400 ? 50 : 58 }
         return width < 400 ? 62 : width < 480 ? 72 : 82
     }
     var digitSize: CGFloat {
-        if stacked { return 26 }
+        if mini { return 19 }
+        if stacked { return width < 180 ? 22 : 28 }
         if compact { return width < 400 ? 30 : 36 }
         return width < 400 ? 37 : width < 480 ? 43 : 51
     }
@@ -41,54 +38,53 @@ struct TimerLayout {
 
 struct TodayTimer: View {
     let workspace: Workspace
+    let mode: TimerMode
     let layout: TimerLayout
+    @State private var showControls = false
     @State private var input = ""
     @State private var invalid = false
     @State private var recentPage = 0
     @FocusState private var focused: Bool
 
-    private var timer: CountdownModel { workspace.timer }
-    private var accent: Color {
-        switch timer.clock.phase {
-        case .ready: Ink.blue
-        case .running: Ink.green
-        case .paused: Ink.amber
-        case .finished: Ink.danger
-        }
-    }
+    private var model: CountdownModel { workspace.timer }
+    private var timer: TimerSession { model.session(mode) }
+    private var tint: Color { mode == .focus ? Ink.blue : Ink.coral }
+    private var fill: LinearGradient { mode == .focus ? Ink.primaryFill : Ink.breakFill }
+    private var accent: Color { timer.finished ? Ink.danger : tint }
 
     var body: some View {
-        // Changing the layout, rather than replacing the input, preserves a draft on resize.
         let group = layout.stacked ? AnyLayout(VStackLayout(spacing: 7)) :
             AnyLayout(HStackLayout(spacing: layout.width < 400 ? 10 : 18))
-        let controls = layout.paired ? AnyLayout(VStackLayout(spacing: layout.gap)) :
-            AnyLayout(HStackLayout(spacing: layout.gap))
-        VStack(spacing: 5) {
-            group {
-                HStack(spacing: layout.width < 400 ? 9 : 14) {
-                    playButton
-                    readout
-                }
-                .frame(maxWidth: layout.stacked ? nil : .infinity, alignment: .leading)
-                controls {
-                    if timer.active { actions }
-                    commandField.frame(width: layout.fieldWidth)
-                    if !timer.active { actions }
-                }
+        let clockLayout = layout.mini ? AnyLayout(VStackLayout(spacing: 4)) :
+            AnyLayout(HStackLayout(spacing: layout.width < 400 ? 9 : 14))
+        group {
+            clockLayout {
+                playButton
+                readout
             }
-            if invalid {
-                Text("Enter whole minutes, like 25 or +5 (max \((Countdown.limit / 60).formatted())).")
-                    .font(.caption).foregroundStyle(Ink.danger)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(maxWidth: layout.stacked ? nil : .infinity, alignment: .leading)
+            .popover(isPresented: $showControls) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(mode.rawValue).font(.headline).foregroundStyle(tint)
+                    controls
+                    if mode == .focus && !model.durations.recent.isEmpty {
+                        recentTimes.frame(width: layout.actionsWidth, height: layout.controlHeight)
+                    }
+                }
+                .padding(14)
             }
+            if !layout.popover { controls }
         }
-        .frame(maxWidth: layout.inline ? 740 : 580)
+        .frame(maxWidth: 580)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Today timer")
+        .accessibilityLabel(mode.rawValue)
+        .onChange(of: layout.popover) { _, enabled in
+            if !enabled { showControls = false }
+        }
         .onChange(of: focused) { recentPage = 0 }
         .onChange(of: layout.recentPageSize) { recentPage = 0 }
         .onChange(of: timer.finished) { _, finished in
-            // Make Continue and Dismiss available even if time ran out while editing.
+            // Keep the extension and dismissal controls available when time runs out.
             if finished { focused = false }
         }
         .onChange(of: workspace.isSearching) { _, searching in
@@ -96,9 +92,27 @@ struct TodayTimer: View {
         }
     }
 
+    private var controls: some View {
+        let row = layout.paired ? AnyLayout(VStackLayout(spacing: layout.gap)) :
+            AnyLayout(HStackLayout(spacing: layout.gap))
+        return VStack(spacing: 4) {
+            row {
+                if timer.active { actions }
+                commandField.frame(width: layout.fieldWidth)
+                if !timer.active { actions }
+            }
+            if invalid {
+                Text("Enter whole minutes from 1 to \(Countdown.limit / 60).")
+                    .font(.caption).foregroundStyle(Ink.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(width: layout.controlsWidth)
+    }
+
     private var actions: some View {
         Group {
-            if focused { recentTimes }
+            if focused && mode == .focus && !layout.popover { recentTimes }
             else if timer.active { sessionControls }
             else { quickTimes }
         }
@@ -106,28 +120,29 @@ struct TodayTimer: View {
     }
 
     private var sessionControls: some View {
-        let extend = timer.finished ? "Continue for 5 minutes with unfinished items" : "Add 5 minutes"
-        let reset = timer.finished ? "Dismiss alert" : "Reset timer"
+        let extend = timer.finished ? "Continue \(mode.rawValue) for 5 minutes" : "Add 5 minutes to \(mode.rawValue)"
+        let reset = timer.finished ? "Dismiss \(mode.rawValue) alert" : mode == .break ? "End break" : "Reset Focus"
+        let tight = layout.actionsWidth < 140
         return HStack(spacing: layout.gap) {
-            smallButton(layout.stacked ? "+5m" : "+5 mins",
+            smallButton(tight ? "+5m" : "+5 mins",
                         help: timer.canAddFiveMinutes ? extend : "Adding 5 minutes would exceed the timer limit") {
-                timer.addFiveMinutes()
+                model.addFiveMinutes(to: mode)
                 closeEditor()
             }
             .disabled(!timer.canAddFiveMinutes)
             Button {
-                timer.reset()
+                model.reset(mode)
                 closeEditor()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: timer.finished ? "xmark" : "arrow.counterclockwise")
-                    if !layout.stacked {
-                        Text(timer.finished ? "Dismiss" : "Reset")
+                    Image(systemName: timer.finished ? "xmark" : mode == .break ? "stop.fill" : "arrow.counterclockwise")
+                    if !tight {
+                        Text(timer.finished ? "Dismiss" : mode == .break ? "End" : "Reset").lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(Ink.secondary)
-                .frame(maxWidth: layout.stacked ? layout.controlHeight : .infinity,
+                .frame(maxWidth: tight ? layout.controlHeight : .infinity,
                        minHeight: layout.controlHeight)
                 .glassControl(radius: layout.controlHeight / 2)
                 .contentShape(Capsule())
@@ -139,7 +154,7 @@ struct TodayTimer: View {
     }
 
     private var quickTimes: some View {
-        let values = timer.durations.quick
+        let values = mode == .focus ? model.durations.quick : TimerDurations.breakPresets
         return ViewThatFits(in: .horizontal) {
             shortcuts(values.prefix(4))
             shortcuts(values.prefix(3))
@@ -151,7 +166,7 @@ struct TodayTimer: View {
     // Use the same space as the session buttons, keeping the input and task
     // list stationary while browsing recent times.
     private var recentTimes: some View {
-        let values = timer.durations.recentChoices
+        let values = model.durations.recentChoices
         let size = layout.recentPageSize
         let last = max(0, values.count - 1) / size
         let page = min(recentPage, last)
@@ -183,16 +198,16 @@ struct TodayTimer: View {
     private func shortcuts(_ values: ArraySlice<Int>) -> some View {
         HStack(spacing: layout.gap) {
             ForEach(values, id: \.self) { seconds in
-                let verb = timer.preferences.startOnEntry ? "Start" : "Set"
-                let purpose = timer.active ? "a new timer" : "a timer"
+                let verb = model.preferences.startOnEntry ? "Start" : "Set"
+                let purpose = mode.rawValue
                 smallButton(TimerDurations.label(seconds), help: "\(verb) \(purpose) for \(TimerDurations.spoken(seconds))",
                             selected: !timer.active && timer.clock.duration == seconds) {
-                    timer.chooseDuration(seconds)
+                    model.chooseDuration(seconds, for: mode)
                     closeEditor()
                 }
                 .contextMenu {
-                    if timer.durations.recent.contains(seconds) {
-                        Button("Remove from Your Times") { timer.forgetDuration(seconds) }
+                    if mode == .focus && model.durations.recent.contains(seconds) {
+                        Button("Remove from Your Times") { model.forgetDuration(seconds) }
                     }
                 }
             }
@@ -202,7 +217,7 @@ struct TodayTimer: View {
     private var playButton: some View {
         let size = layout.diameter
         let stroke: CGFloat = layout.compact ? 2.5 : 3.5
-        return Button { timer.toggle() } label: {
+        return Button { model.toggle(mode) } label: {
             ZStack {
                 Circle().stroke(accent.opacity(0.16), lineWidth: stroke)
                 if timer.active && !timer.finished {
@@ -210,55 +225,64 @@ struct TodayTimer: View {
                         .stroke(accent, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                Circle().fill(timer.active ? AnyShapeStyle(accent) : AnyShapeStyle(Ink.primaryFill))
+                Circle().fill(timer.finished ? AnyShapeStyle(accent) : AnyShapeStyle(fill))
                     .padding(layout.compact ? 4 : 7)
                     .shadow(color: accent.opacity(0.16), radius: 4, y: 2)
                 Image(systemName: timer.finished ? "arrow.clockwise" : timer.running ? "pause.fill" : "play.fill")
                     .font(.system(size: size * 0.32, weight: .semibold))
-                    .foregroundStyle(timer.active ? Ink.paper : .white)
+                    .foregroundStyle(.white)
                     .offset(x: timer.running || timer.finished ? 0 : 1)
             }
             .frame(width: size, height: size)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .actionHint("\(timer.playLabel) timer")
-        .accessibilityLabel("\(timer.playLabel) timer")
+        .actionHint("\(timer.playLabel) \(mode.rawValue)")
+        .accessibilityLabel("\(timer.playLabel) \(mode.rawValue)")
     }
 
     private var status: String {
+        let name = mode.rawValue
         switch timer.clock.phase {
-        case .ready: "Countdown"
-        case .running(let deadline): "Ends \(workspace.timeLabel(deadline))"
-        case .paused: "Paused"
-        case .finished: "Time’s up"
+        case .ready: return name
+        case .running(let deadline):
+            return "\(name) · Ends \(workspace.timeLabel(deadline))"
+        case .paused: return "\(name) · Paused"
+        case .finished: return mode == .focus ? "Time for a break" : "Back to focus"
         }
     }
 
     private var readout: some View {
         Button(action: editTime) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: layout.mini ? .center : .leading, spacing: 1) {
                 Text(timer.label)
                     .font(.system(size: layout.digitSize, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(timer.finished ? Ink.danger : Ink.text)
                     .lineLimit(1).minimumScaleFactor(0.5)
-                Text(status).font(.system(size: layout.compact ? 11.5 : 13, weight: .medium))
-                    .foregroundStyle(timer.active ? accent : Ink.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                HStack(spacing: 3) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(status).fixedSize()
+                        Text(timer.finished ? "Time’s up" : mode.rawValue)
+                    }
+                    if layout.popover { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) }
+                }
+                .font(.system(size: layout.compact ? 11.5 : 13, weight: .semibold))
+                .foregroundStyle(accent)
+                .lineLimit(1).minimumScaleFactor(0.75)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .actionHint(timer.clock.links.isEmpty ? "Click to enter a time" : "Click to enter a time · Right-click for linked items")
-        .accessibilityLabel("Edit timer")
+        .accessibilityLabel("Edit \(mode.rawValue)")
         .accessibilityValue("\(timer.label), \(status)")
         .contextMenu {
             if !timer.clock.links.isEmpty {
                 Section("Show linked items") { linkedItems }
             }
         }
-        .accessibilityActions { linkedItems }
+        .accessibilityActions { if mode == .focus { linkedItems } }
     }
 
     private var linkedItems: some View {
@@ -272,16 +296,17 @@ struct TodayTimer: View {
 
     private func smallButton(_ title: String, help: String, selected: Bool = false,
                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let dense = layout.actionsWidth < 120
+        return Button(action: action) {
             Text(title)
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                .monospacedDigit().foregroundStyle(selected ? Color.white : Ink.blue)
+                .font(.system(size: dense ? 11.5 : 12.5, weight: .semibold, design: .rounded))
+                .monospacedDigit().foregroundStyle(selected ? Color.white : tint)
                 .lineLimit(1).minimumScaleFactor(focused ? 0.67 : 1)
                 .fixedSize(horizontal: !focused, vertical: true)
-                .padding(.horizontal, focused ? 4 : 9)
+                .padding(.horizontal, dense ? 2 : focused || layout.actionsWidth < 185 ? 4 : 9)
                 .frame(maxWidth: .infinity, minHeight: layout.controlHeight)
                 .background {
-                    if selected { Capsule().fill(Ink.primaryFill) }
+                    if selected { Capsule().fill(fill) }
                     else { Color.clear.glassControl(radius: layout.controlHeight / 2) }
                 }
                 .contentShape(Capsule())
@@ -293,7 +318,8 @@ struct TodayTimer: View {
     }
 
     private var commandField: some View {
-        TimerInputField(model: timer, input: $input, focused: $focused, width: layout.fieldWidth,
+        TimerInputField(session: timer, startOnEntry: model.preferences.startOnEntry, accent: tint,
+                        input: $input, focused: $focused, width: layout.fieldWidth,
                         submit: submitTime, cancel: closeEditor)
             .onChange(of: input) { invalid = false }
             .padding(.leading, 11).padding(.trailing, 6)
@@ -303,18 +329,19 @@ struct TodayTimer: View {
                     .onTapGesture(perform: editTime)
             }
             .overlay {
-                Capsule(style: .circular).strokeBorder(invalid ? Ink.danger : focused ? Ink.blue : Ink.border)
+                Capsule(style: .circular).strokeBorder(invalid ? Ink.danger : focused ? tint : Ink.border)
                     .allowsHitTesting(false)
             }
     }
 
     private func editTime() {
-        focused = true
+        if layout.popover { showControls = true }
+        else { focused = true }
     }
 
     private func submitTime() {
         let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if command.isEmpty || timer.submit(command) {
+        if command.isEmpty || model.submit(command, for: mode) {
             closeEditor()
         } else {
             invalid = true
@@ -323,6 +350,7 @@ struct TodayTimer: View {
     }
 
     private func closeEditor() {
+        showControls = false
         input = ""
         invalid = false
         focused = false

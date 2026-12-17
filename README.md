@@ -88,7 +88,9 @@ The new task keeps the list, notes and step order. Each step returns to open. St
 
 ## Today overview
 
-The panel above the Today list combines the countdown, task progress and local weather. On wider windows these sit side by side. Narrower windows place the summary below the timer. The progress ring counts each task and each independently scheduled step in Today once. Searching or hiding completed tasks leaves the daily totals unchanged.
+The Today header shows local weather and as many upcoming days as fit. The panel below it keeps **Focus** on the left, task progress in the middle and **Break** on the right. In a narrow window, click either time to reveal its controls.
+
+The progress ring counts each task and each independently scheduled step in Today once. Searching or hiding completed tasks leaves the daily totals unchanged.
 
 When you first open **Today**, zTodo asks macOS for your location to show current conditions and the next four days in local time. If you already chose a city, it stays selected. Click the weather area to see the full forecast, change units, refresh, or manage the location.
 
@@ -104,7 +106,11 @@ Weather data is displayed with rounded temperatures, optional Fahrenheit convers
 
 ### Countdown timer
 
-Click the time field or the countdown digits in **Today**, enter whole minutes and press Return. You can still use the `mins` suffix. Press Esc to cancel. Invalid input leaves the current session unchanged.
+**Focus** starts at 30 minutes and **Break** at 10. Only one timer runs at a time. Choose a break of 5, 10, 15 or 20 minutes, or enter your own duration. Starting a break pauses Focus and preserves its remaining time and linked tasks and steps. Click ▶ on Focus to resume at any time, even during a break. **End** stops the break and leaves Focus paused.
+
+By default, zTodo prompts you at zero and waits for you to start the next timer. Starting Break when Focus ends keeps unfinished items linked for the next round. To alternate automatically while zTodo is running, enable **Settings → Timer → Automatically switch between Focus and Break**. If you have a sound selected, it plays once at each switch.
+
+Click either time field or the countdown digits in **Today**, enter whole minutes and press Return. You can still use the `mins` suffix. Press Esc to cancel. Invalid input leaves the current session unchanged. Tasks and steps link only to Focus.
 
 | Input or action | Countdown | Linked tasks and steps |
 | --- | --- | --- |
@@ -113,9 +119,9 @@ Click the time field or the countdown digits in **Today**, enter whole minutes a
 | `+10` or **+5 mins** | Extend the current session, keeping a paused timer paused | Keep the current links |
 | **Reset** | Stop and return to the starting duration | Clear all links |
 
-The timer starts automatically unless **Start when a time is entered** is off. The default duration is 30 minutes. The ring tracks time remaining across extensions.
+Entering a duration or clicking a shortcut starts that timer unless **Start when a time is entered** is off. Each ring tracks time remaining across extensions.
 
-When idle, up to four shortcuts show the most frequent durations, breaking ties by recency and filling gaps with presets. Focus the input to see distinct recent durations in order. Use the side arrows to see older choices. Right-click a duration and choose **Remove from Your Times** to forget it. zTodo stores the last 50 choices locally, independently of session restore. The history contains durations only. Replaying a timer counts again. Pausing, resuming, extending and counting down to a scheduled step do not add choices.
+When Focus is idle, up to four shortcuts show the most frequent durations, breaking ties by recency and filling gaps with presets. Click the Focus input to see distinct recent durations in order. Use the side arrows to see older choices. Right-click a duration and choose **Remove from Your Times** to forget it. zTodo stores the last 50 choices locally, independently of session restore. The history contains Focus durations only. Replaying a Focus timer counts again. Breaks, pausing, resuming, extending and counting down to a scheduled step do not add choices.
 
 Use **Today** (⌘1) to start, pause or reset the timer. You can switch lists or close the main window while it runs. In other lists, click the remaining time in the title bar to return to Today. Clicking the menu bar countdown or a timer notification also brings Today forward.
 
@@ -125,11 +131,11 @@ Any number of open tasks and steps can share one countdown. Each has its own hig
 
 Completing a linked task removes its timer and any links to its steps. Completing a step removes only that step’s link. The countdown continues for other linked items. Completing the last linked item returns the timer to its starting duration without a timer alert. Reopening an item leaves it unlinked. Manually unlinking the last item leaves the timer running independently.
 
-A step scheduled within the next 99 hours, 59 minutes and 59 seconds offers **Count Down to** its scheduled time. Starting an idle timer this way keeps all previously selected tasks and steps. Replacing an active countdown starts a new session linked only to the chosen step. Editing the step later leaves the countdown alone.
+A step scheduled within the next 99 hours, 59 minutes and 59 seconds offers **Count Down to** its scheduled time. This ends any current break. If Focus is idle, it keeps all previously selected tasks and steps. Replacing a running or paused Focus timer starts a new session linked only to the chosen step. Editing the step later leaves the countdown alone.
 
-At zero, the timer turns red and row highlights disappear. While the alert is visible, click **+5 mins** or enter a positive extension such as `+10` to continue with the unfinished items from this session. Restarting, choosing a new duration, linking a new item or dismissing the alert clears the old selection. You can also dismiss the alert from the title bar in other lists. None of these actions marks a task complete.
+With manual switching, Focus turns red at zero and row highlights disappear. While the alert is visible, click **+5 mins** or enter a positive extension such as `+10` to continue with the unfinished items from this session. Restarting Focus, choosing a new Focus duration, linking a new item or dismissing the Focus alert clears the old selection. You can also dismiss the alert from the title bar in other lists. None of these actions marks a task complete.
 
-The timer counts time asleep. With **Remember countdown when quitting** on, the session also survives relaunch. If it expired while the app was closed, it shows zero without replaying the sound. You can still extend it to resume unfinished items.
+The running timer counts time asleep. With **Remember countdown when quitting** on, both timers survive relaunch. If a timer expired while the app was closed, it shows zero without replaying the sound or automatically starting the next timer.
 
 **Settings → Timer** controls automatic start, saving the timer, keeping the Mac awake, menu bar and Dock indicators, sound, volume, looping and Dock bounce. macOS notifications are opt-in. Enable them in the packaged app to schedule a local alert without task details. Sound and Dock bounce require zTodo to be running.
 

@@ -15,7 +15,7 @@ private extension SettingsPage {
         switch self {
         case .general: "Customize your workspace and task completion sound."
         case .calendars: "Choose which calendars appear in Today and This Week."
-        case .timer: "Customize the countdown in Today and choose how to get alerts."
+        case .timer: "Choose how Focus and Break switch and how to get alerts."
         }
     }
 

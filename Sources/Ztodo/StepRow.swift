@@ -94,7 +94,9 @@ struct StepRow: View {
             Button("Cancel", role: .cancel) {}
             Button("Start New Timer") { countDownToStep() }
         } message: {
-            Text("This will start a new countdown linked only to this step.")
+            Text(workspace.timer.rest.active && !workspace.timer.rest.finished
+                 ? "This will end your break and start a new Focus timer for this step."
+                 : "This will start a new Focus timer linked only to this step.")
         }
     }
 
@@ -141,7 +143,7 @@ struct StepRow: View {
                 TimerLinkAction(workspace: workspace, id: entry.id)
                 if let date = step.time, date > Date(), date.timeIntervalSinceNow <= Double(Countdown.limit) {
                     Button("Count Down to \(workspace.timeLabel(date))") {
-                        if workspace.timer.active && !workspace.timer.finished { replaceTimer = true }
+                        if workspace.timer.needsReplacementConfirmation { replaceTimer = true }
                         else { countDownToStep() }
                     }
                 }

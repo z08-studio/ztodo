@@ -24,7 +24,10 @@ public struct Countdown: Codable, Equatable, Sendable {
     public private(set) var sessionLinks: [CountdownLink] = []
     public var links: [CountdownLink] { phase == .finished ? [] : sessionLinks }
 
-    public init() {}
+    public init(duration: Int = 30 * 60) {
+        precondition((1...Self.limit).contains(duration))
+        self.duration = duration
+    }
 
     private enum CodingKeys: CodingKey {
         case duration, isInterval, adjustedDuration, phase, links, resumableLinks
@@ -105,10 +108,10 @@ public struct Countdown: Codable, Equatable, Sendable {
         }
     }
 
-    public mutating func reset() {
+    public mutating func reset(keepingLinks: Bool = false) {
         adjustedDuration = nil
         phase = .ready
-        sessionLinks.removeAll()
+        if !keepingLinks { sessionLinks.removeAll() }
     }
 
     // Only the transition to finished should alert. Delayed ticks never extend a countdown.

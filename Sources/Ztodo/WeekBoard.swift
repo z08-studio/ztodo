@@ -391,5 +391,8 @@ private struct DayColumn<Card: View>: View {
         .padding(.horizontal, 5).padding(.bottom, 6)
         .font(.system(size: 11.5))
         .help("\(event.title) · \(event.calendar.label)")
+        .contextMenu {
+            Button("Create Follow-up Task…", systemImage: "plus.circle") { workspace.sheet = .followUp(event) }
+        }
     }
 }

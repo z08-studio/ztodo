@@ -43,9 +43,13 @@ struct AgendaEntry: Identifiable, Sendable {
     }
 }
 
+enum CalendarDisconnectResult: Sendable {
+    case removed, googleRevocationFailed
+}
+
 protocol CalendarService: Sendable {
     func connect(_ login: CalendarLogin, callback: URL) async throws -> CalendarAccount
-    func disconnect(_ account: CalendarAccount) async throws
+    func disconnect(_ account: CalendarAccount) async throws -> CalendarDisconnectResult
     func calendars(for account: CalendarAccount) async throws -> [CalendarChoice]
     func events(in calendar: CalendarChoice, interval: DateInterval) async throws -> [AgendaEntry]
     func add(_ draft: EventDraft, to calendar: CalendarChoice) async throws
@@ -56,27 +60,54 @@ private struct CalendarSnapshot: Sendable {
     var entries = [AgendaEntry]()
     var errors = [String: String]()
 
+    private static func temporary(_ error: Error) -> Bool {
+        if case CalendarAccessError.service(let status) = error {
+            return status == 408 || status == 429 || (500...599).contains(status)
+        }
+        return error is URLError
+    }
+
+    private static func load(_ account: CalendarAccount, from client: any CalendarService,
+                             selected: Set<String>, interval: DateInterval, previous: Self) async -> Self {
+        var result = Self()
+        do {
+            result.choices = try await client.calendars(for: account)
+        } catch {
+            result.errors[account.id] = error.localizedDescription
+            // Only a successful fetch can establish that a meeting was canceled.
+            if temporary(error) {
+                result.choices = previous.choices.filter { $0.account == account }
+                result.entries = previous.entries.filter {
+                    $0.calendar.account == account && selected.contains($0.calendar.id)
+                }
+            }
+            return result
+        }
+
+        for choice in result.choices where selected.contains(choice.id) {
+            guard !Task.isCancelled else { break }
+            do {
+                let events = try await client.events(in: choice, interval: interval)
+                var seen = Set<String>()
+                result.entries += events.filter { $0.overlaps(interval) && seen.insert($0.id).inserted }
+            } catch {
+                result.errors[account.id] = "\(choice.name) · \(error.localizedDescription)"
+                if temporary(error) {
+                    result.entries += previous.entries.filter {
+                        $0.calendar.id == choice.id && $0.calendar.account == account
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     static func load(_ accounts: [CalendarAccount], from client: any CalendarService,
-                     selected: Set<String>, interval: DateInterval) async -> Self {
+                     selected: Set<String>, interval: DateInterval, previous: Self) async -> Self {
         await withTaskGroup(of: Self.self) { group in
             for account in accounts {
                 group.addTask {
-                    var result = Self()
-                    do {
-                        result.choices = try await client.calendars(for: account)
-                        for choice in result.choices where selected.contains(choice.id) {
-                            try Task.checkCancellation()
-                            do {
-                                let events = try await client.events(in: choice, interval: interval)
-                                result.entries += events.filter { $0.overlaps(interval) }
-                            } catch {
-                                result.errors[account.id] = "\(choice.name) · \(error.localizedDescription)"
-                            }
-                        }
-                    } catch {
-                        result.errors[account.id] = error.localizedDescription
-                    }
-                    return result
+                    await load(account, from: client, selected: selected, interval: interval, previous: previous)
                 }
             }
             var snapshot = Self()
@@ -101,6 +132,8 @@ final class Calendars {
     private(set) var entries = [AgendaEntry]()
     private(set) var selected: Set<String>
     private(set) var connecting: CalendarProvider?
+    private(set) var disconnecting: String?
+    var changingAccount: Bool { connecting != nil || disconnecting != nil }
     private(set) var refreshing = false
     private(set) var error: String?
     private(set) var accountErrors = [String: String]()
@@ -109,48 +142,41 @@ final class Calendars {
     @ObservationIgnored private var lastRefresh: Date?
     @ObservationIgnored private var week: DateInterval?
     var enabled: [CalendarChoice] { choices.filter { selected.contains($0.id) } }
-    var writable: [CalendarChoice] { enabled.filter(\.writable) }
+    // The user may be able to edit a calendar before granting zTodo permission to do so.
+    var exportDestinations: [CalendarChoice] { enabled.filter(\.writable) }
+    var writable: [CalendarChoice] {
+        exportDestinations.filter { $0.account.canExport && accounts.contains($0.account) }
+    }
 
-    init(client: any CalendarService = CalendarClient(), defaults: UserDefaults = .standard) {
+    init(client: any CalendarService = CalendarClient(), defaults: UserDefaults = .standard,
+         bundleInfo: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
         self.client = client
         self.defaults = defaults
         let data = defaults.data(forKey: "calendarAccounts") ?? Data()
         accounts = (try? JSONDecoder().decode([CalendarAccount].self, from: data)) ?? []
         selected = Set(defaults.stringArray(forKey: "cloudCalendars") ?? [])
         for provider in CalendarProvider.allCases {
-            let bundled = Bundle.main.object(forInfoDictionaryKey: provider.clientIDKey) as? String
-            // A local build might omit the ID used by an already connected account.
+            // New accounts use the current build. Existing sessions keep their original OAuth client.
+            let bundled = bundleInfo[provider.clientIDKey] as? String
             let existing = accounts.first { $0.provider == provider }?.clientID
-            let id = defaults.string(forKey: provider.clientIDKey) ?? existing ?? bundled ?? ""
-            if provider.accepts(id) { clientIDs[provider] = id }
+            let candidates = [defaults.string(forKey: provider.clientIDKey), bundled, existing]
+            clientIDs[provider] = candidates.compactMap { $0 }.first(where: provider.accepts)
         }
     }
 
     func configure(_ provider: CalendarProvider, clientID: String) {
         guard provider.accepts(clientID), !accounts.contains(where: { $0.provider == provider }),
-              connecting == nil else { return }
+              !changingAccount else { return }
         defaults.set(clientID, forKey: provider.clientIDKey)
         clientIDs[provider] = clientID
         error = nil
     }
 
-    func connect(_ provider: CalendarProvider, for interval: DateInterval,
+    func connect(_ authorization: CalendarAuthorization, for interval: DateInterval,
                  authenticate: (URL, String) async throws -> URL) async {
-        guard connecting == nil else { return }
-        connecting = provider
-        defer { connecting = nil }
         error = nil
         do {
-            let login = try CalendarLogin(provider: provider, clientID: clientIDs[provider] ?? "")
-            let callback = try await authenticate(login.url, login.scheme)
-            let account = try await client.connect(login, callback: callback)
-            if let index = accounts.firstIndex(where: { $0.id == account.id }) {
-                accounts[index] = account
-            } else {
-                accounts.append(account)
-            }
-            saveAccounts()
-            refresh(for: week ?? interval)
+            try await signIn(authorization, for: interval, authenticate: authenticate)
         } catch is CancellationError {
             return
         } catch {
@@ -158,10 +184,43 @@ final class Calendars {
         }
     }
 
+    func requestExportAccess(to id: String, for interval: DateInterval,
+                             authenticate: (URL, String) async throws -> URL) async throws {
+        guard let account = exportDestinations.first(where: { $0.id == id })?.account,
+              accounts.contains(account) else { throw CalendarAccessError.unavailable }
+        if account.canExport { return }
+        try await signIn(.export(account), for: interval, authenticate: authenticate)
+        await refreshTask?.value
+        guard writable.contains(where: { $0.id == id }) else { throw CalendarAccessError.unavailable }
+    }
+
+    private func signIn(_ authorization: CalendarAuthorization, for interval: DateInterval,
+                        authenticate: (URL, String) async throws -> URL) async throws {
+        guard !changingAccount else { throw CancellationError() }
+        let login = try CalendarLogin(authorization, clientID: clientIDs[authorization.provider])
+        connecting = login.provider
+        defer { connecting = nil }
+        let callback = try await authenticate(login.url, login.scheme)
+        let account = try await client.connect(login, callback: callback)
+        if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+            accounts[index] = account
+        } else {
+            accounts.append(account)
+        }
+        saveAccounts()
+        refresh(for: week ?? interval)
+    }
+
     func disconnect(_ account: CalendarAccount, for interval: DateInterval) async {
+        guard !changingAccount else { return }
+        disconnecting = account.id
+        defer { disconnecting = nil }
         error = nil
         do {
-            try await client.disconnect(account)
+            let result = try await client.disconnect(account)
+            if result == .googleRevocationFailed {
+                error = "Disconnected on this Mac. Remove \(AppBrand.name) from your Google Account connections to revoke access."
+            }
             accounts.removeAll { $0.id == account.id }
             saveAccounts()
             selected = selected.filter { !$0.hasPrefix(account.calendarPrefix) }
@@ -197,8 +256,10 @@ final class Calendars {
         lastRefresh = Date()
         refreshing = !accounts.isEmpty
         guard refreshing else { return }
+        let previous = CalendarSnapshot(choices: choices, entries: entries)
         refreshTask = Task { [weak self, accounts, selected, client] in
-            let result = await CalendarSnapshot.load(accounts, from: client, selected: selected, interval: interval)
+            let result = await CalendarSnapshot.load(accounts, from: client, selected: selected, interval: interval,
+                                                     previous: previous)
             guard !Task.isCancelled, let self else { return }
             self.choices = result.choices
             self.entries = result.entries
@@ -208,7 +269,7 @@ final class Calendars {
     }
 
     func add(_ draft: EventDraft, to calendarID: String) async throws {
-        guard let calendar = writable.first(where: { $0.id == calendarID }) else {
+        guard !changingAccount, let calendar = writable.first(where: { $0.id == calendarID }) else {
             throw CalendarAccessError.unavailable
         }
         try await client.add(draft, to: calendar)

@@ -1,10 +1,14 @@
 # zTodo
 
-zTodo is a local macOS task planner from Z08 Studio. The SwiftUI workspace uses a native AppKit window and connects directly to Google Calendar and Outlook Calendar. It runs on macOS 14 or later.
+zTodo is a native task planner for macOS 14 or later from [z08 studio](https://z08studio.com/). Plan your week, schedule individual steps and focus on several tasks with a shared timer. Tasks and notes stay on your Mac. Connect Google Calendar or Outlook Calendar to see meetings alongside your work.
+
+[Website](https://ztodo.app/) · [Build](#build-and-run) · [Plan tasks](#capture-and-plan) · [Timer](#countdown-timer) · [Calendars](#calendars) · [Privacy](https://ztodo.app/privacy/) · [MIT license](LICENSE)
+
+![Today in zTodo with sample meetings, tasks and a running timer](Website/assets/today.webp)
 
 ## Build and run
 
-Use Xcode with a Swift 6 toolchain. There are no third-party package dependencies.
+Use Xcode with a Swift 6 toolchain. There are no third-party package dependencies. Local planning works immediately. To connect real calendar accounts in a build from source, [configure your own OAuth clients](#configure-oauth-for-a-build).
 
 ~~~sh
 make test
@@ -62,6 +66,8 @@ Create a list with ⇧⌘N and choose one of eight colors. Right-click a list an
 
 Click a task to open its details on the right. Select another row to switch tasks, or use the close button or Esc to return to the full list. Drag the divider to resize the panel and double-click it to restore automatic sizing. Edit the title, date, repeat rule and notes in the panel. Use the list menu at the top to move the task.
 
+Right-click a task and choose **Delete Task** or click the trash icon in its details. Tasks without steps are deleted immediately, including any notes. Click **Undo** in the five-second notice to restore the last deleted task. If a task has any steps, even completed ones, zTodo asks for confirmation first.
+
 Enter a step and press Return to save it and start the next one. An unfinished draft stays with its task while you switch tasks in the same session. Hover over a step to reveal the drag handle on the left, or choose **Move Up** or **Move Down** from **…**. Choose **… → Add Notes** to write a note. Click the note icon to show or hide it. Setting a step time alone does not start a timer or schedule an alert.
 
 ### Repeats
@@ -115,11 +121,11 @@ Use **Today** (⌘1) to start, pause or reset the timer. You can switch lists or
 
 In **Today**, click the timer icon beside a task or step to link it. Before you start, the row shows **Linked**. While the timer runs, a short purple bar sits just to the left of the countdown. Its dot moves toward the left as time runs out, in sync with the timer ring. Pausing turns the bar amber and freezes the dot. Narrow lists hide the digits first, then the bar, keeping the timer icon visible. Click the time or icon to unlink the item without stopping the timer.
 
-You can also link or unlink items from a row or board card’s context menu, the timer button in task details or the **…** menu on a step. Link up to **three items** at once. Each task and step has its own highlight and uses one slot. To find an item outside the current view, right-click the countdown digits and choose its name under **Show linked items**.
+Any number of open tasks and steps can share one countdown. Each has its own highlight. You can also link or unlink items from a row or board card’s context menu, the timer button in task details or the **…** menu on a step. To find an item outside the current view, right-click the countdown digits and choose its name under **Show linked items**.
 
 Completing a linked task removes its timer and any links to its steps. Completing a step removes only that step’s link. The countdown continues for other linked items. Completing the last linked item returns the timer to its starting duration without a timer alert. Reopening an item leaves it unlinked. Manually unlinking the last item leaves the timer running independently.
 
-A step scheduled within the next 99 hours, 59 minutes and 59 seconds offers **Count Down to** its scheduled time. Before you start, this keeps other prepared links within the three-item limit. Replacing an active countdown starts a new session linked only to the chosen step. Editing the step later leaves the countdown alone.
+A step scheduled within the next 99 hours, 59 minutes and 59 seconds offers **Count Down to** its scheduled time. Starting an idle timer this way keeps all previously selected tasks and steps. Replacing an active countdown starts a new session linked only to the chosen step. Editing the step later leaves the countdown alone.
 
 At zero, the timer turns red and row highlights disappear. While the alert is visible, click **+5 mins** or enter a positive extension such as `+10` to continue with the unfinished items from this session. Restarting, choosing a new duration, linking a new item or dismissing the alert clears the old selection. You can also dismiss the alert from the title bar in other lists. None of these actions marks a task complete.
 
@@ -129,29 +135,42 @@ The timer counts time asleep. With **Remember countdown when quitting** on, the 
 
 ## Calendars
 
-1. Open **Settings → Calendars**. Choose **Sign In** beside Google Calendar or Outlook Calendar. If you see **Set Up**, configure the public client ID as described below.
-2. Choose an account and grant access in the system browser. Use **Add Account** for additional accounts. zTodo does not need macOS calendar access. After upgrading from the Apple Calendar integration, sign in and select calendars again. Existing events and local tasks stay in place.
-3. Check the calendars you want in **Today** and **This Week**. zTodo requests the current week of events for selected calendars, including recurring instances. It refreshes on launch, when you return to the app, and every five minutes while active. The refresh button in Settings fetches changes immediately.
-4. For a dated task, click the calendar button in its editor. For a timed step, click its time and choose **Add to Calendar…**. Choose a selected writable calendar and confirm **Add Event**. A task gets an all-day event and a step gets 30 minutes. Notes and repeat rules stay in zTodo. Edit or remove the one-time copy in Google Calendar or Outlook.
-5. **Disconnect** removes the account, its local calendar selections and its refresh token from this Mac. To revoke the provider's grant as well, use the connected apps settings in your Google or Microsoft account.
+1. Open **Settings → Calendars** and choose **Sign In** beside Google Calendar or Outlook Calendar. If the button says **Set Up**, configure a public client ID using the instructions below. Use **Add Account** to connect another account.
+2. Approve read access in the system browser, then check the calendars you want to see. zTodo reads the current week, including recurring meetings. **Today** shows events overlapping the local day. **This Week** shows the full week in both List and Board. Meetings are separate from tasks and do not count towards completion.
+3. zTodo refreshes on launch, on activation or wake when data is over 30 seconds old, and about every five minutes while running. Use the refresh button in Settings for an immediate check. A successful refresh picks up additions, moves and cancellations. During a temporary outage, an alert identifies potentially stale results. The last successful events for the current week remain visible in memory.
+4. Click **+** beside a meeting or right-click it in the weekly board to create a follow-up task. Edit the suggested title and date, then choose **Create Task**. The local task survives later changes and cancellations.
+5. To copy a dated task or timed step, choose **Add to Calendar…** and select a calendar you can edit. The first export asks for separate authorization with that account. Only **Add Event** sends the title and time. A task becomes an all-day event and a step gets 30 minutes. Notes and repeat rules stay on the Mac. Changes to the copy and the task are independent.
+6. **Disconnect** removes the account, selection and refresh token from this Mac. For Google, it also requests [revocation](https://developers.google.com/identity/protocols/oauth2/native-app#tokenrevoke) across the app’s Google project for that account. If revocation fails, remove the app under [Google Account connections](https://myaccount.google.com/connections). For Outlook, use the connected apps settings in your Microsoft account to withdraw consent.
 
-zTodo uses the system web authentication session with OAuth authorization codes, PKCE (S256) and a fresh state value. It keeps refresh tokens in the macOS login keychain. Access tokens and calendar events stay in memory. Account display names, public client IDs and selected calendar IDs are saved in macOS preferences.
+zTodo connects directly to the providers using the system browser, OAuth authorization codes, PKCE (S256) and a fresh state value. Refresh tokens are stored in the macOS login keychain. Access tokens and fetched events stay in memory. The app saves account labels, identifiers, the export permission flag and selected calendar IDs in local preferences. A follow-up task you confirm is saved with your other tasks. No zTodo server or macOS Calendar permission is required.
 
 ### Configure OAuth for a build
 
-Register each provider independently. Both use the zTodo bundle ID `studio.z08.ztodo`. Only the public client IDs are needed.
+Forks and development builds can register their own clients. The bundle ID is `studio.z08.ztodo`. Both providers use `openid` and `email` for account identification. Use native public clients and keep client secrets and tokens out of the source tree and application bundle.
 
-- **Google** — Enable the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), set up the consent screen, and add test users if the app is in testing. Create an [iOS OAuth client for macOS](https://developers.google.com/identity/sign-in/ios/start-integrating) in [Google Cloud](https://console.cloud.google.com/auth/clients) using the bundle ID. zTodo derives the callback from the reversed client ID, for example `com.googleusercontent.apps.123-abc:/oauth2callback`. It requests the [calendar list and event scopes](https://developers.google.com/workspace/calendar/api/auth) `calendar.calendarlist.readonly` and `calendar.events` under `https://www.googleapis.com/auth/`.
-- **Microsoft** — In [Microsoft Entra](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade), register an app supporting accounts in any organizational directory and personal Microsoft accounts. Add the [iOS/macOS platform](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri) with the bundle ID and check the redirect URI `msauth.studio.z08.ztodo://auth`. Add the delegated Microsoft Graph permission `Calendars.ReadWrite`. zTodo requests `offline_access` to refresh the session.
+- **Google** — Enable the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), set up the consent screen and add test accounts. Create an [iOS OAuth client for macOS](https://developers.google.com/identity/sign-in/ios/start-integrating) in [Google Cloud](https://console.cloud.google.com/auth/clients) with the bundle ID. The callback uses the reversed client ID, for example `com.googleusercontent.apps.123-abc:/oauth2callback`. Declare the [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth) under `https://www.googleapis.com/auth/`. Initial sign-in requests `calendar.calendarlist.readonly` and `calendar.events.readonly`. Optional export requests the list scope and `calendar.events` in a fresh authorization flow. External apps in Testing generally require [sign-in again after seven days](https://developers.google.com/identity/protocols/oauth2#expiration). Use a separate production project and complete the [verification process](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification) before public distribution.
+- **Microsoft** — In [Microsoft Entra](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade), register an app supporting accounts in any organizational directory and personal Microsoft accounts. Add the [iOS/macOS platform](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri) with the bundle ID and verify the redirect URI `msauth.studio.z08.ztodo://auth`. Use delegated Microsoft Graph permissions `Calendars.ReadBasic`, `openid`, `email` and `offline_access`. Optional export requests `Calendars.ReadWrite` [dynamically](https://learn.microsoft.com/en-us/entra/identity-platform/consent-types-developer). Organization policies may require administrator approval.
 
-Both providers use `openid`, `email` and `profile` for account identification. For a local build, paste the Google client ID or Microsoft application ID into **Settings → Calendars → Set Up** and save. To change a local ID, disconnect the accounts for that provider and use the sliders button beside **Sign In**.
+For a local build, enter a public client ID in **Settings → Calendars → Set Up**. To change it, disconnect accounts for that provider and use the sliders beside **Sign In**. New connections prefer an explicit local ID, then the bundled ID, then an existing account's ID. Reconnecting or authorizing export always uses the original account and client ID. To move an account to a new client, disconnect it and sign in again.
 
-For distribution, set either or both variables when packaging. A saved local ID takes precedence over the bundled value.
+For repeated builds, place only a public ID on one line in an ignored file at `.calendar-ids/google` or `.calendar-ids/microsoft`. Packaging variables override these files. Set a variable to an empty string to exclude that provider’s ID.
 
 ~~~sh
 ZTODO_GOOGLE_CLIENT_ID="$GOOGLE_IOS_CLIENT_ID" \
 ZTODO_MICROSOFT_CLIENT_ID="$MICROSOFT_APPLICATION_ID" make app
 ~~~
+
+## Website
+
+The homepage and privacy policy for https://ztodo.app/ live in `Website/`. The static files require no build step, credentials or third-party scripts. To preview them from the repository root, serve just that directory.
+
+~~~sh
+python3 -m http.server 4371 --bind 127.0.0.1 --directory Website
+~~~
+
+Open [the local homepage](http://127.0.0.1:4371/) and [privacy policy](http://127.0.0.1:4371/privacy/). The screenshots show the native app with fictional tasks and accounts. The landscape is an original AI-generated illustration. The repository link uses the Invertocat from the [GitHub Brand Toolkit](https://brand.github.com/foundations/logo). Use synthetic data when refreshing the screenshots.
+
+Before publishing, review the privacy and contact details, check the availability statement against the actual release, and verify the domain and both public URLs before entering them in Google Auth Platform. Deploy only the contents of `Website/`.
 
 ## Window and data
 
@@ -165,6 +184,8 @@ Tasks are saved atomically to `~/Library/Application Support/Ztodo/tasks.json`. 
 
 ## Verification
 
+Use fictional tasks, accounts and meeting details in tests, screenshots and bug reports. Keep real calendar data, OAuth callbacks, tokens and signing keys out of patches and issue descriptions.
+
 The core tests cover schedule boundaries, recurrence, daylight saving time, step order, list removal, file recovery and window geometry. App tests cover panel sizing, task selection, step drafts, drop targets and color persistence for older lists. Timer tests cover minute entry, invalid input, extensions, pause, step deadlines, expiry, restoration and task links. Calendar tests simulate OAuth and provider responses to verify callback validation, token rotation, pagination, account isolation, event timing and write restrictions.
 
-For an end-to-end check, sign in to both providers with private test calendars. Confirm that events appear, selection survives relaunch, and deselection hides events. Verify the dates of a copied task and step, then check that a read-only calendar cannot be selected as a destination. Disconnect one account and confirm the other continues to refresh.
+For an end-to-end check, sign in to both providers with private test calendars. Confirm that events appear, selection survives relaunch, and deselection hides events. Add, reschedule and cancel an event in each source calendar. Check that an associated local follow-up survives. Decline write access and verify that reading still works. With a separate test grant, verify the dates of a copied task and step and that a read-only calendar cannot be selected as a destination. Disconnect one account and confirm the other continues to refresh.

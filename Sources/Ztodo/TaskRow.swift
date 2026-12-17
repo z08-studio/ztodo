@@ -289,7 +289,9 @@ struct TaskRow: View {
         Button(entry.isDone ? "Reopen" : "Complete") { workspace.toggle(entry) }
         if entry.step == nil {
             Divider()
-            Button("Delete Task…", role: .destructive) { workspace.sheet = .removeTask(item) }
+            Button(item.steps.isEmpty ? "Delete Task" : "Delete Task…", role: .destructive) {
+                workspace.requestTaskDeletion(item.id)
+            }
         } else if !entry.isDone && entry.day(in: calendar) != nil && entry.step?.time == nil
                     && entry.weekDay(in: workspace.schedule) == nil {
             Button("Remove Step Date") { workspace.plan(entry.id, on: nil) }

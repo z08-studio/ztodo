@@ -34,6 +34,7 @@ enum EditorSheet: Identifiable {
     case removeList(TaskList)
     case removeTask(Todo)
     case calendar(EventDraft)
+    case followUp(AgendaEntry)
 
     var id: String {
         switch self {
@@ -41,6 +42,7 @@ enum EditorSheet: Identifiable {
         case .removeList(let list): "remove-\(list.id)"
         case .removeTask(let item): "remove-\(item.id)"
         case .calendar(let draft): "event-\(draft.id)"
+        case .followUp(let event): "follow-up-\(event.id)"
         }
     }
 }
@@ -56,7 +58,7 @@ final class Workspace {
     private(set) var loadError: String?
     private(set) var saveError: String?
     private(set) var schedule: Schedule
-    let calendars = Calendars()
+    let calendars: Calendars
     let weather = WeatherModel()
     let timer: CountdownModel
     private(set) var section = SectionID.today
@@ -100,8 +102,12 @@ final class Workspace {
     var focusComposer = 0
     private(set) var revealSelection = 0
     private(set) var showCompleted: Bool
-    var notice: String?
-    var revealID: UUID?
+    struct Notice {
+        let text: String
+        let revealID: UUID?
+        let undo: (() -> Void)?
+    }
+    var notice: Notice?
     var floats: Bool {
         didSet {
             defaults.set(floats, forKey: "floats")
@@ -136,8 +142,10 @@ final class Workspace {
     let storage: Storage
 
     init(storage: Storage = Storage(url: URL.applicationSupportDirectory.appending(path: "Ztodo/tasks.json")),
-         timer: CountdownModel = CountdownModel(), defaults: UserDefaults = .standard) {
+         timer: CountdownModel = CountdownModel(), defaults: UserDefaults = .standard,
+         calendarService: any CalendarService = CalendarClient()) {
         self.timer = timer
+        calendars = Calendars(client: calendarService, defaults: defaults)
         self.storage = storage
         self.defaults = defaults
         showCompleted = defaults.bool(forKey: SectionID.today.completedVisibilityKey)
@@ -166,15 +174,11 @@ final class Workspace {
     }
 
     var linkedTimerEntries: [PlanEntry] {
-        timer.clock.links.compactMap { planner.entry(for: $0) }
+        planner.entries(for: timer.clock.links)
     }
 
     func linkTimer(to target: PlanID) {
         guard planner.entry(for: target)?.isOpen == true else { return }
-        guard timer.canLink(target) else {
-            message(CountdownModel.linkLimitMessage)
-            return
-        }
         timer.link(target)
     }
 
@@ -293,9 +297,8 @@ final class Workspace {
         if section == .list(id) { select(.tasks) }
     }
 
-    func message(_ text: String, reveal: UUID? = nil) {
-        notice = text
-        revealID = reveal
+    func message(_ text: String, reveal: UUID? = nil, undo: (() -> Void)? = nil) {
+        notice = Notice(text: text, revealID: reveal, undo: undo)
         dismissNotice?.cancel()
         dismissNotice = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -448,9 +451,41 @@ final class Workspace {
         planner.items[taskIndex].steps[stepIndex].isDone.toggle()
     }
 
+    func requestTaskDeletion(_ id: UUID) {
+        guard let index = planner.items.firstIndex(where: { $0.id == id }) else { return }
+        let item = planner.items[index]
+        guard item.steps.isEmpty else {
+            sheet = .removeTask(item)
+            return
+        }
+
+        let nextID = planner.items.dropFirst(index + 1).first?.id
+        let draft = stepDrafts[id]
+        let link = PlanID(taskID: id)
+        let wasLinked = timer.clock.links.contains(link)
+        deleteTask(id)
+        let unlinkedClock = wasLinked ? timer.clock : nil
+        message("Deleted “\(item.title)”.") { [weak self] in
+            guard let self, !planner.items.contains(where: { $0.id == id }) else { return }
+            notice = nil
+            var restored = item
+            if let listID = item.listID, !planner.lists.contains(where: { $0.id == listID }) {
+                restored.listID = nil
+            }
+            let position = planner.items.firstIndex { $0.id == nextID } ?? planner.items.endIndex
+            planner.items.insert(restored, at: position)
+            stepDrafts[id] = draft
+            // Restore the link only if the countdown is unchanged and still valid.
+            let now = Date()
+            if let unlinkedClock, timer.clock == unlinkedClock, (unlinkedClock.deadline ?? .distantFuture) > now {
+                timer.link(link, at: now)
+            }
+        }
+    }
+
     func deleteTask(_ id: UUID) {
         if selectedTaskID == id { selectedTaskID = nil }
-        if revealID == id { notice = nil; revealID = nil }
+        if notice?.revealID == id { notice = nil }
         stepDrafts[id] = nil
         planner.items.removeAll { $0.id == id }
     }

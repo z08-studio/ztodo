@@ -101,7 +101,8 @@ actor CalendarClient: CalendarService {
 
     func connect(_ login: CalendarLogin, callback: URL) async throws -> CalendarAccount {
         let response = try await tokens(login.exchangeRequest(callback: callback))
-        if let scope = response.scope, !login.provider.hasCalendarAccess(scope) {
+        let forExport = login.authorization.requestsWrite
+        if let scope = response.scope, !login.provider.hasCalendarAccess(scope, forExport: forExport) {
             throw CalendarAccessError.denied
         }
         guard let refresh = response.refreshToken, !refresh.isEmpty else { throw CalendarAccessError.signIn }
@@ -109,7 +110,10 @@ actor CalendarClient: CalendarService {
         let user = try JSONDecoder().decode(UserInfo.self, from: info)
         guard !user.sub.isEmpty else { throw CalendarAccessError.invalidResponse }
         let account = CalendarAccount(provider: login.provider, clientID: login.clientID, subject: user.sub,
-                                      name: user.email ?? user.name ?? login.provider.title)
+                                      name: user.email ?? user.name ?? login.provider.title, canExport: forExport)
+        if let expected = login.authorization.account, expected.id != account.id {
+            throw CalendarAccessError.wrongAccount
+        }
         try Task.checkCancellation()
         try keychain.save(refresh, for: account.id)
         invalidate(account)
@@ -117,9 +121,18 @@ actor CalendarClient: CalendarService {
         return account
     }
 
-    func disconnect(_ account: CalendarAccount) throws {
+    func disconnect(_ account: CalendarAccount) async throws -> CalendarDisconnectResult {
+        let refresh = account.provider == .google ? try? keychain.read(account.id) : nil
         try keychain.remove(account.id)
         invalidate(account)
+        guard account.provider == .google else { return .removed }
+        guard let refresh else { return .googleRevocationFailed }
+        // Send credentials in the form body so that they never appear in a URL.
+        var request = CalendarProvider.formRequest(to: URL(string: "https://oauth2.googleapis.com/revoke")!,
+                                                   fields: ["token": refresh])
+        request.timeoutInterval = 10
+        let response = try? await transport.send(request)
+        return response?.1 == 200 ? .removed : .googleRevocationFailed
     }
 
     private func invalidate(_ account: CalendarAccount) {
@@ -165,6 +178,9 @@ actor CalendarClient: CalendarService {
             try Task.checkCancellation()
             if let next = response.refreshToken, !next.isEmpty, next != refresh {
                 try keychain.save(next, for: id)
+            }
+            if let scope = response.scope, !account.provider.hasCalendarAccess(scope, forExport: account.canExport) {
+                throw CalendarAccessError.signIn
             }
             cache(response, for: account)
             return response.accessToken

@@ -1,6 +1,13 @@
 .DS_Store
 .build/
 .swiftpm/
+# Local calendar registrations, downloaded credentials and signing keys
+/.calendar-ids/
+.env
+.env.local
+client_secret_*.json
+*.p12
+*.p8
 *.app/
 *.xcuserstate
 xcuserdata/

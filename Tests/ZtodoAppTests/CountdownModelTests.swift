@@ -194,11 +194,47 @@ struct CountdownModelTests {
         #expect(reopened.flush())
     }
 
-    @Test func onlyAReplacementCountdownCanDisplaceThreeExistingLinks() {
+    @Test func linkingEightTasksWhileRunningAndPausedPreservesOneCountdown() {
+        let workspace = fixture.launch()
+        let timer = workspace.timer
+        let tasks = (1...8).map { Todo("Task \($0)", day: workspace.schedule.today) }
+        workspace.planner.items = tasks
+        let ids = tasks.map { PlanID(taskID: $0.id) }
+        let now = Date()
+        timer.toggle(at: now)
+        let deadline = timer.clock.deadline
+        for id in ids.prefix(6) { workspace.linkTimer(to: id) }
+        #expect(timer.clock.deadline == deadline)
+        #expect(ids.prefix(6).allSatisfy { timer.linkStatus(for: $0) == .running })
+
+        timer.toggle(at: now.addingTimeInterval(10))
+        for id in ids.suffix(2) { workspace.linkTimer(to: id) }
+        workspace.linkTimer(to: ids[7])
+        #expect(workspace.notice == nil)
+        #expect(workspace.linkedTimerEntries.map(\.id) == ids)
+        #expect(ids.allSatisfy { timer.linkStatus(for: $0) == .paused })
+        #expect(workspace.flush())
+
+        let reopened = fixture.launch()
+        #expect(reopened.timer.clock == timer.clock)
+        reopened.timer.toggle(at: now.addingTimeInterval(30))
+        reopened.timer.addFiveMinutes(at: now.addingTimeInterval(35))
+        #expect(reopened.timer.clock.links == ids)
+        reopened.showTimerLink(ids[7])
+        #expect(reopened.selectedEntryID == ids[7])
+        reopened.timer.unlink(ids[3])
+        reopened.toggle(tasks[6])
+        #expect(reopened.timer.clock.links == ids.filter { $0 != ids[3] && $0 != ids[6] })
+        #expect(reopened.timer.running)
+        reopened.timer.reset()
+        #expect(reopened.flush())
+    }
+
+    @Test func countingDownToAStepKeepsAllPreparedLinksButReplacesAnActiveCountdown() {
         let workspace = fixture.launch()
         let timer = workspace.timer
         var parent = Todo("Review")
-        parent.steps = [Step("First"), Step("Second")]
+        parent.steps = [Step("First"), Step("Second"), Step("Third")]
         let other = Todo("Send")
         workspace.planner.items = [parent, other]
         let a = PlanID(taskID: parent.id)
@@ -206,21 +242,17 @@ struct CountdownModelTests {
         let steps = parent.steps.map { PlanID(taskID: parent.id, stepID: $0.id) }
         let now = Date()
         #expect(timer.submit("25", at: now, start: false))
-        for id in [a, b, steps[0]] { timer.link(id) }
-        let original = timer.clock
         let target = now.addingTimeInterval(600)
         workspace.select(.tasks)
-        workspace.linkTimer(to: steps[1])
+        let prepared = [a, b, steps[0], steps[1]]
+        for id in prepared { workspace.linkTimer(to: id) }
         #expect(workspace.section == .tasks)
-        #expect(workspace.notice == CountdownModel.linkLimitMessage)
-        timer.link(steps[1])
-        #expect(!timer.start(until: target, linkedTo: steps[1], at: now))
-        #expect(timer.clock == original)
-        #expect(fixture.makeTimer(at: now).clock == original)
-        #expect(timer.start(until: target, linkedTo: steps[0], at: now))
-        #expect(timer.clock.links == original.links)
+        #expect(workspace.notice == nil)
+        #expect(fixture.makeTimer(at: now).clock.links == prepared)
+        #expect(timer.start(until: target, linkedTo: steps[2], at: now))
+        #expect(timer.clock.links == prepared + [steps[2]])
         #expect(!timer.start(until: now, linkedTo: steps[1], at: now))
-        #expect(timer.clock.links == original.links)
+        #expect(timer.clock.links == prepared + [steps[2]])
         #expect(timer.start(until: target, linkedTo: steps[1], at: now))
         #expect(workspace.section == .tasks)
         #expect(timer.clock.links == [steps[1]])
@@ -368,7 +400,7 @@ struct CountdownModelTests {
 
     @Test func overdueLinksCannotSurviveResetOrBlockTheNextRunBeforeTheFirstTick() {
         let timer = fixture.makeTimer()
-        let old = (0..<Countdown.linkLimit).map { _ in PlanID(taskID: UUID()) }
+        let old = (0..<8).map { _ in PlanID(taskID: UUID()) }
         let next = PlanID(taskID: UUID())
         let now = Date()
         func expireWhileBusy() {

@@ -17,7 +17,6 @@ struct TimerPreferences: Codable, Equatable {
 
 @MainActor @Observable
 final class CountdownModel {
-    static let linkLimitMessage = "Link up to \(Countdown.linkLimit) items. Unlink one to add another."
     private(set) var clock: Countdown
     private(set) var seconds: Int
     private(set) var durations: TimerDurations {
@@ -81,12 +80,8 @@ final class CountdownModel {
         if previous == nil && !seed.isEmpty { defaults.set(durations.recent, forKey: Self.historyKey) }
     }
 
-    // The main actor may handle an action before the first tick after wake.
-    func canLink(_ target: CountdownLink, at now: Date = Date()) -> Bool {
-        clock.canLink(target) || (clock.deadline.map { $0 <= now } ?? false)
-    }
-
     func link(_ target: CountdownLink, at now: Date = Date()) {
+        // The main actor may handle an action before the first tick after wake.
         clock.finishIfDue(at: now)
         let preparingNextRun = finished
         guard clock.addLink(target) else { return }
@@ -107,8 +102,8 @@ final class CountdownModel {
         // reappear if the user adds time.
         let links = clock.sessionLinks
         guard !links.isEmpty else { return }
-        let entries = links.compactMap { planner.entry(for: $0) }
-        let open = entries.compactMap { $0.isOpen ? $0.id : nil }
+        let entries = planner.entries(for: links)
+        let open = Set(entries.lazy.filter(\.isOpen).map(\.id))
         guard open.count != links.count else { return }
 
         // Only completing the last linked item stops the session. Deleting or
@@ -121,13 +116,8 @@ final class CountdownModel {
         save()
     }
 
-    func canStartCountdown(to link: CountdownLink) -> Bool {
-        // Only a prepared session carries its other selections into the new timer.
-        active || clock.canLink(link)
-    }
-
     func start(until target: Date, linkedTo link: CountdownLink, at now: Date = Date()) -> Bool {
-        guard canStartCountdown(to: link), clock.set(until: target, at: now, start: true) else { return false }
+        guard clock.set(until: target, at: now, start: true) else { return false }
         clock.addLink(link)
         changed(at: now)
         return true

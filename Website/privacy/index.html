@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy — zTodo</title>
+  <meta name="description" content="Learn what zTodo saves on your Mac, what it reads from Google and Outlook calendars, and how to remove your data.">
+  <meta name="theme-color" content="#def1ff">
+  <link rel="canonical" href="https://ztodo.app/privacy/">
+  <link rel="icon" href="../assets/ztodo.png">
+  <link rel="stylesheet" href="../site.css">
+</head>
+<body class="policy-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="wordmark" href="../" aria-label="zTodo home"><img src="../assets/ztodo.png" width="48" height="48" alt="">zTodo</a>
+    <nav aria-label="Main">
+      <a href="../#tour">App tour</a>
+      <a href="../#calendars">Calendars</a>
+      <a href="./" aria-current="page">Privacy</a>
+    </nav>
+    <div class="site-links">
+      <a class="github" href="https://github.com/z08-studio/ztodo" aria-label="zTodo on GitHub" title="zTodo on GitHub">
+        <img src="../assets/github.svg" width="20" height="20" alt=""><span>GitHub</span>
+      </a>
+      <a class="maker" href="https://z08studio.com/">z08 studio <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main id="main" class="policy">
+    <h1>zTodo privacy policy</h1>
+    <p>Last updated December 17, 2026</p>
+    <p class="lead">Your tasks, steps, notes, and timers live on your Mac. You can use zTodo without an account. Calendar connections and weather are optional.</p>
+
+    <h2>What stays on your Mac</h2>
+    <p>zTodo saves tasks in <code>~/Library/Application Support/Ztodo/tasks.json</code>. Settings and timer state are stored in macOS preferences. You can delete tasks in the app. To remove the entire task file, quit zTodo first. Keep a copy if you want to restore it later. Your own backups may retain copies.</p>
+
+    <h2 id="calendar-data">What calendar access allows</h2>
+    <p>When you connect Google Calendar or Outlook Calendar, you sign in with Google or Microsoft in the system browser. zTodo uses an account identifier and your email address, if supplied, to distinguish accounts. It never receives your password.</p>
+    <p>zTodo first asks for read access to list your calendars and display meetings in Today and This Week. It reads calendar names, colors, identifiers, and access levels. For the calendars you select, it requests event IDs, titles, dates, times, time zones, and cancellation status for the current week. It does not request attendee lists or event descriptions.</p>
+    <p>Calendar requests go directly to your provider over HTTPS. zTodo keeps fetched events and access tokens in memory. If a refresh temporarily fails, you may still see the last known events for the week until the next successful refresh or until you quit.</p>
+    <p>To stay connected, zTodo saves a refresh token in your Mac’s login Keychain. Local preferences hold account labels and identifiers, the public client ID, selected calendar IDs, and whether you enabled export.</p>
+
+    <h2>When you make a copy</h2>
+    <p>Choosing <strong>Create Task</strong> saves a local follow-up with the title and date you confirm. It stays in Tasks until you delete it, even after the meeting is canceled or you disconnect the account.</p>
+    <p>To copy a task or timed step to a calendar, zTodo asks separately for permission to edit events. This permission is broader than creating an event. zTodo uses it only when you confirm <strong>Add Event</strong>. The selected calendar receives the title and schedule. Notes and repeat rules stay on your Mac. You can delete exported events in your calendar app.</p>
+
+    <h2>How to disconnect</h2>
+    <p>In <strong>Settings → Calendars</strong>, uncheck a calendar to stop displaying its events. Choose <strong>Disconnect</strong> to remove the account, its selections, and its refresh token from this Mac.</p>
+    <p>For Google, zTodo also asks Google to revoke the account’s grant for the app’s project. This may affect other devices using that grant. You can review or remove access under <a href="https://myaccount.google.com/connections">Google Account connections</a>. For Outlook, revoke access separately in your Microsoft account’s connected apps settings.</p>
+
+    <h2>Weather and location</h2>
+    <p>If you allow automatic location, zTodo rounds your coordinates to a 0.05° grid before asking Apple for a city name and <a href="https://open-meteo.com/">Open-Meteo</a> for a forecast. Automatic locations and forecasts stay in memory. If you search for a city, Open-Meteo receives the search text. zTodo saves the city you choose and its latest forecast locally.</p>
+    <p>Choose <strong>Turn off weather</strong> in Today to clear the saved location and forecast and stop updates. You can also manage location permission in macOS System Settings.</p>
+
+    <h2>Data use and sharing</h2>
+    <p>z08 studio operates no server that collects your tasks or calendar data. zTodo does not sell personal information, use it for advertising, or send it to AI models. Your chosen calendar provider processes the information you share with it under its own privacy policy.</p>
+    <p>zTodo’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+
+    <h2>This website</h2>
+    <p>These pages use no analytics scripts, tracking cookies, or third-party fonts. The hosting provider receives standard web requests, including your IP address, to serve and protect the site. This site has no access to the data in the Mac app.</p>
+
+    <h2>Questions or requests</h2>
+    <p>Contact <a href="https://z08studio.com/about/">z08 studio</a> through the maker’s <a href="https://github.com/boundless-forest">public profile</a>. Please keep calendar details, tokens, and private task content out of public posts.</p>
+  </main>
+  <footer>
+    <a class="wordmark" href="../" aria-label="zTodo home"><img src="../assets/ztodo.png" width="36" height="36" alt="">zTodo</a>
+    <a href="https://github.com/z08-studio/ztodo">GitHub <span aria-hidden="true">↗</span></a>
+    <a href="../">Back to home</a>
+    <a href="https://z08studio.com/">Made by z08 studio <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>

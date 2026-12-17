@@ -82,6 +82,26 @@ extension Planner {
         return PlanEntry(task, step: step)
     }
 
+    /// Resolve many links in their original order without scanning the library for each one.
+    public func entries(for ids: [PlanID]) -> [PlanEntry] {
+        guard ids.count > 1 else { return ids.compactMap(entry(for:)) }
+        let requested = Set(ids)
+        let parents = Set(ids.lazy.filter { $0.stepID != nil }.map(\.taskID))
+        var matches = [PlanID: PlanEntry]()
+        for task in items {
+            let id = PlanID(taskID: task.id)
+            if requested.contains(id) { matches[id] = PlanEntry(task) }
+            if parents.contains(task.id) {
+                for step in task.steps {
+                    let entry = PlanEntry(task, step: step)
+                    if requested.contains(entry.id) { matches[entry.id] = entry }
+                }
+            }
+            if matches.count == requested.count { break }
+        }
+        return ids.compactMap { matches[$0] }
+    }
+
     public func entries(in section: SectionID, schedule: Schedule) -> [PlanEntry] {
         var result: [PlanEntry] = []
         for task in prioritizedItems {

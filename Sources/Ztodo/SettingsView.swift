@@ -210,6 +210,16 @@ private struct SettingsLabelStyle: LabeledContentStyle {
     }
 }
 
+extension WebAuthenticationSession {
+    @MainActor func authenticateCalendar(_ url: URL, scheme: String) async throws -> URL {
+        do {
+            return try await authenticate(using: url, callbackURLScheme: scheme)
+        } catch ASWebAuthenticationSessionError.canceledLogin {
+            throw CancellationError()
+        }
+    }
+}
+
 private struct CalendarSettings: View {
     let workspace: Workspace
     private var model: Calendars { workspace.calendars }
@@ -235,7 +245,7 @@ private struct CalendarSettings: View {
             if let error = model.error {
                 Text(error).foregroundStyle(Ink.danger).fixedSize(horizontal: false, vertical: true)
             } else if model.accounts.isEmpty {
-                Text("Sign in with your browser to connect your calendar account.")
+                Text("Sign in to see meetings in Today and This Week. Calendar access starts as read-only.")
                     .foregroundStyle(Ink.muted)
             }
             if !model.accounts.isEmpty {
@@ -245,7 +255,7 @@ private struct CalendarSettings: View {
                     }
                 }
             }
-            Label("Only confirmed copies send a task or step title and time to your calendar. Notes stay on this Mac.",
+            Label("Selected calendars refresh every five minutes. Only confirmed copies send a title and time to your calendar. Notes stay on this Mac.",
                   systemImage: "lock")
                 .font(.callout).foregroundStyle(Ink.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -262,7 +272,11 @@ private struct CalendarSettings: View {
                 Task { await model.disconnect(account, for: workspace.schedule.week) }
             }
         } message: { account in
-            Text("Remove \(account.name) and its sign-in credentials from this Mac? Events in \(account.provider.title) will stay there.")
+            if account.provider == .google {
+                Text("Remove \(account.name) from this Mac and revoke this app’s Google access? Other devices using this app may need to sign in again. Calendar events stay in Google.")
+            } else {
+                Text("Remove \(account.name) and its credentials from this Mac? Events stay in Outlook. You can revoke access separately in your Microsoft account.")
+            }
         }
     }
 
@@ -288,24 +302,18 @@ private struct CalendarSettings: View {
                 if !connected {
                     IconButton("slider.horizontal.3", "Edit \(provider.title) sign-in settings") { setup = provider }
                 }
-                Button(connected ? "Add Account…" : "Sign In…") { signIn(provider) }
+                Button(connected ? "Add Account…" : "Sign In…") { signIn(.connect(provider)) }
             } else {
                 Button("Set Up…") { setup = provider }
             }
         }
         .padding(.vertical, 12)
-        .disabled(model.connecting != nil)
+        .disabled(model.changingAccount)
     }
 
-    private func signIn(_ provider: CalendarProvider) {
+    private func signIn(_ authorization: CalendarAuthorization) {
         Task {
-            await model.connect(provider, for: workspace.schedule.week) { url, scheme in
-                do {
-                    return try await webSession.authenticate(using: url, callbackURLScheme: scheme)
-                } catch ASWebAuthenticationSessionError.canceledLogin {
-                    throw CancellationError()
-                }
-            }
+            await model.connect(authorization, for: workspace.schedule.week, authenticate: webSession.authenticateCalendar)
         }
     }
 
@@ -315,14 +323,20 @@ private struct CalendarSettings: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(account.name)
-                    Text(account.provider.title).font(.caption).foregroundStyle(.secondary)
+                    Text(account.provider.title + (account.canExport ? " · Can add events" : " · Read only"))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if model.accountErrors[account.id] != nil {
-                    Button("Sign In…") { signIn(account.provider) }.controlSize(.small)
+                    Button("Sign In…") { signIn(.reconnect(account)) }.controlSize(.small)
                 }
-                Button("Disconnect…") { disconnect = account }.controlSize(.small)
-            }.disabled(model.connecting != nil)
+                if model.disconnecting == account.id {
+                    ProgressView().controlSize(.small)
+                    Text("Disconnecting…").foregroundStyle(.secondary)
+                } else {
+                    Button("Disconnect…") { disconnect = account }.controlSize(.small)
+                }
+            }.disabled(model.changingAccount)
             if let message = model.accountErrors[account.id] {
                 Text(message).font(.callout).foregroundStyle(Ink.danger).fixedSize(horizontal: false, vertical: true)
             } else if calendars.isEmpty && !model.refreshing {
@@ -362,7 +376,7 @@ private struct ClientIDSettings: View {
                 Text("Enable the Google Calendar API and create an iOS OAuth client for this bundle ID.")
                 Link("Open Google Cloud", destination: URL(string: "https://console.cloud.google.com/auth/clients")!)
             } else {
-                Text("Register an iOS/macOS app in Microsoft Entra for personal and work accounts. Add the delegated Calendars.ReadWrite permission.")
+                Text("Register an iOS/macOS app in Microsoft Entra for personal and work accounts. Use delegated Calendars.ReadBasic for viewing and Calendars.ReadWrite for optional exports.")
                 Link("Open Microsoft Entra", destination: URL(string: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade")!)
             }
             VStack(alignment: .leading, spacing: 6) {

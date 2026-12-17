@@ -1,6 +1,8 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Testing
+import ZtodoCore
 import os
 @testable import Ztodo
 
@@ -84,7 +86,7 @@ struct CalendarAPITests {
     func authorizationIsBoundToClientCallbackAndPKCE(_ provider: CalendarProvider) throws {
         let google = provider == .google
         let id = google ? googleClient : microsoftClient
-        let login = try CalendarLogin(provider: provider, clientID: id)
+        let login = try CalendarLogin(.connect(provider), clientID: id)
         let url = login.url
         #expect(url.host == (google ? "accounts.google.com" : "login.microsoftonline.com"))
         #expect(parameter("response_type", in: url) == "code")
@@ -93,7 +95,11 @@ struct CalendarAPITests {
         let redirect = try #require(parameter("redirect_uri", in: url))
         #expect(redirect == (google ? "com.googleusercontent.apps.123-abc:/oauth2callback" : "msauth.studio.z08.ztodo://auth"))
         let scope = try #require(parameter("scope", in: url))
-        #expect(provider.calendarScopes.allSatisfy { scope.contains($0) })
+        let scopes = Set(scope.split(separator: " ").map(String.init))
+        #expect(scopes.contains(google ? "https://www.googleapis.com/auth/calendar.events.readonly"
+                                       : "https://graph.microsoft.com/Calendars.ReadBasic"))
+        #expect(provider.hasCalendarAccess(scope))
+        #expect(!provider.hasCalendarAccess(scope, forExport: true))
         #expect(google ? parameter("access_type", in: url) == "offline" : scope.contains("offline_access"))
         let response = try callback(login)
         let exchange = try login.exchangeRequest(callback: response)
@@ -108,13 +114,14 @@ struct CalendarAPITests {
             .replacingOccurrences(of: "=", with: "")
         #expect(hash == parameter("code_challenge", in: url))
         #expect(url.absoluteString.contains(verifier) == false)
-        let other = try CalendarLogin(provider: provider, clientID: id)
+        let other = try CalendarLogin(.connect(provider), clientID: id)
         let state = try #require(parameter("state", in: url))
         if !google {
             let normalized = try #require(URL(string: "\(redirect)/?state=\(state)&code=ok"))
             #expect(try field("code", in: login.exchangeRequest(callback: normalized)) == "ok")
             #expect(provider.hasCalendarAccess("openid profile Calendars.ReadWrite"))
-            #expect(!provider.hasCalendarAccess("openid Calendars.Read"))
+            #expect(provider.hasCalendarAccess("openid Calendars.Read"))
+            #expect(!provider.hasCalendarAccess("openid Calendars.Read", forExport: true))
         }
         for invalid in [try callback(other), URL(string: "\(redirect)/wrong?state=\(state)&code=x")!,
                         URL(string: "\(redirect)?code=x")!, URL(string: "\(redirect)?state=\(state)&state=other&code=x")!] {
@@ -123,6 +130,153 @@ struct CalendarAPITests {
         #expect(throws: CalendarAccessError.denied) {
             try login.exchangeRequest(callback: URL(string: "\(redirect)?state=\(state)&error=access_denied")!)
         }
+    }
+
+    @Test(arguments: CalendarProvider.allCases)
+    func exportRequiresFreshConsentForTheSameAccount(_ provider: CalendarProvider) async throws {
+        let id = provider == .google ? googleClient : microsoftClient
+        let read = try CalendarLogin(.connect(provider), clientID: id)
+        let scopes = provider.calendarScopes(forExport: false).joined(separator: " ")
+        let readOnly = #"{"access_token":"access","refresh_token":"old","scope":"\#(scopes)","expires_in":3600}"#
+        let transport = ScriptedHTTP([
+            (200, readOnly), (200, profile), (200, readOnly),
+            (200, granted), (200, #"{"sub":"someone-else"}"#),
+            (200, granted), (200, profile)
+        ])
+        let tokens = MemoryTokens()
+        let client = CalendarClient(transport: transport, keychain: tokens)
+        let account = try await client.connect(read, callback: callback(read))
+        #expect(!account.canExport)
+        let choice = CalendarChoice(account: account, remoteID: "a", name: "Owner",
+                                    color: CGColor(gray: 1, alpha: 1), writable: true)
+        let draft = EventDraft(title: "Title", date: interval.start, allDay: false, calendar: .current)
+        await #expect(throws: CalendarAccessError.unavailable) { try await client.add(draft, to: choice) }
+        let export = try CalendarLogin(.export(account))
+        let requested = try #require(parameter("scope", in: export.url))
+        #expect(provider.hasCalendarAccess(requested, forExport: true))
+        await #expect(throws: CalendarAccessError.denied) { try await client.connect(export, callback: callback(export)) }
+        await #expect(throws: CalendarAccessError.wrongAccount) { try await client.connect(export, callback: callback(export)) }
+        #expect(try tokens.read(account.id) == "old")
+        let other = CalendarAccount(provider: provider, clientID: id, subject: "someone-else", name: "")
+        #expect(throws: CalendarAccessError.signIn) { try tokens.read(other.id) }
+        let upgraded = try await client.connect(export, callback: callback(export))
+        #expect(account.id == upgraded.id)
+        #expect(upgraded.canExport)
+        #expect(try tokens.read(account.id) == "refresh")
+        #expect(await transport.requests.allSatisfy { $0.url?.path.hasSuffix("/events") == false })
+    }
+
+    @Test(arguments: CalendarProvider.allCases)
+    func reconnectRejectsAnotherAccountBeforeSavingAnyToken(_ provider: CalendarProvider) async throws {
+        let id = provider == .google ? googleClient : microsoftClient
+        let original = CalendarAccount(provider: provider, clientID: id, subject: "user1", name: "Home")
+        let other = CalendarAccount(provider: provider, clientID: id, subject: "user2", name: "Work")
+        let tokens = MemoryTokens()
+        tokens.save("existing", for: original.id)
+        let transport = ScriptedHTTP([(200, granted), (200, #"{"sub":"user2"}"#)])
+        let client = CalendarClient(transport: transport, keychain: tokens)
+        let login = try CalendarLogin(.reconnect(original))
+        let scopes = try #require(parameter("scope", in: login.url))
+        #expect(!provider.hasCalendarAccess(scopes, forExport: true))
+        await #expect(throws: CalendarAccessError.wrongAccount) {
+            try await client.connect(login, callback: callback(login))
+        }
+        #expect(try tokens.read(original.id) == "existing")
+        #expect(throws: CalendarAccessError.signIn) { try tokens.read(other.id) }
+    }
+
+    @Test func existingAccountWithoutRecordedGrantDoesNotEnableWriting() throws {
+        let data = Data(#"{"provider":"google","clientID":"123-abc.apps.googleusercontent.com","id":"old","name":"Home"}"#.utf8)
+        let account = try JSONDecoder().decode(CalendarAccount.self, from: data)
+        #expect(!account.canExport)
+    }
+
+    @Test @MainActor func meetingChangesReplaceOnlyTheAgendaAndKeepTheFollowUp() async throws {
+        let fixture = try WorkspaceFixture()
+        let calendars = #"{"items":[{"id":"home","summary":"Home","accessRole":"owner"}]}"#
+        let today = Calendar.current.startOfDay(for: Date()).addingTimeInterval(36000)
+        func event(_ id: String, minutes: Double) -> String {
+            let date = today.addingTimeInterval(minutes * 60)
+            let start = date.ISO8601Format()
+            let end = date.addingTimeInterval(1800).ISO8601Format()
+            return #"{"id":"\#(id)","summary":"\#(id)","start":{"dateTime":"\#(start)"},"end":{"dateTime":"\#(end)"}}"#
+        }
+        let initial = event("Standup", minutes: 0)
+        let moved = event("Standup", minutes: 60)
+        let added = event("Design", minutes: 120)
+        let transport = ScriptedHTTP([
+            (200, granted), (200, profile), (200, calendars),
+            (200, calendars), (200, #"{"items":[\#(initial),\#(initial)]}"#),
+            (200, calendars), (200, #"{"items":[\#(moved),\#(added)]}"#),
+            (503, "{}"), (200, calendars), (429, "{}"),
+            (200, calendars), (200, #"{"items":[{"id":"Standup","status":"cancelled"},\#(added)]}"#),
+            (200, calendars), (200, #"{"items":[]}"#)
+        ])
+        let client = CalendarClient(transport: transport, keychain: MemoryTokens())
+        let workspace = Workspace(storage: fixture.storage, timer: fixture.makeTimer(), defaults: fixture.defaults,
+                                  calendarService: client)
+        let model = workspace.calendars
+        let week = workspace.schedule.week
+        model.configure(.google, clientID: googleClient)
+        await model.connect(.connect(.google), for: week) { url, _ in
+            let state = try #require(parameter("state", in: url))
+            let redirect = try #require(parameter("redirect_uri", in: url))
+            return try #require(URL(string: "\(redirect)?state=\(state)&code=test"))
+        }
+        await model.refreshTask?.value
+        let id = try #require(model.choices.first?.id)
+        model.select(id, enabled: true, for: week)
+        await model.refreshTask?.value
+        #expect(model.entries.count == 1)
+        #expect(workspace.planner.items.isEmpty)
+        let meeting = try #require(model.entries.first)
+        #expect(meeting.overlaps(workspace.schedule.todayInterval))
+        workspace.createTask("Follow up on \(meeting.title)", on: workspace.schedule.today)
+        model.refresh(for: week)
+        await model.refreshTask?.value
+        #expect(model.entries.map(\.title) == ["Standup", "Design"])
+        #expect(model.entries.first?.start == today.addingTimeInterval(3600))
+        for _ in 0..<2 {
+            model.refresh(for: week)
+            await model.refreshTask?.value
+            #expect(model.entries.map(\.title) == ["Standup", "Design"])
+            #expect(!model.accountErrors.isEmpty)
+        }
+        model.refresh(for: week)
+        await model.refreshTask?.value
+        #expect(model.entries.map(\.title) == ["Design"])
+        #expect(model.accountErrors.isEmpty)
+        model.refresh(for: week)
+        await model.refreshTask?.value
+        #expect(model.entries.isEmpty)
+        #expect(workspace.planner.items.map(\.title) == ["Follow up on Standup"])
+        #expect(await transport.requests.dropFirst().allSatisfy { $0.httpMethod == "GET" })
+    }
+
+    @Test func offlineDisconnectStillRemovesTheLocalCredential() async throws {
+        let tokens = MemoryTokens()
+        let account = CalendarAccount(provider: .google, clientID: googleClient, subject: "1", name: "Home")
+        tokens.save("local", for: account.id)
+        let client = CalendarClient(transport: ScriptedHTTP([(503, "{}")]), keychain: tokens)
+        #expect(try await client.disconnect(account) == .googleRevocationFailed)
+        #expect(throws: CalendarAccessError.signIn) { try tokens.read(account.id) }
+    }
+
+    @Test func reducedGrantCannotSendAnExportAfterTokenRotation() async throws {
+        let account = CalendarAccount(provider: .outlook, clientID: microsoftClient, subject: "user1",
+                                      name: "Home", canExport: true)
+        let calendar = CalendarChoice(account: account, remoteID: "home", name: "Home",
+                                      color: CGColor(gray: 1, alpha: 1), writable: true)
+        let tokens = MemoryTokens()
+        tokens.save("old", for: account.id)
+        let transport = ScriptedHTTP([
+            (200, #"{"access_token":"read","refresh_token":"new","scope":"Calendars.ReadBasic","expires_in":3600}"#)
+        ])
+        let client = CalendarClient(transport: transport, keychain: tokens)
+        let draft = EventDraft(title: "Title", date: Date(), allDay: true, calendar: .current)
+        await #expect(throws: CalendarAccessError.signIn) { try await client.add(draft, to: calendar) }
+        #expect(try tokens.read(account.id) == "new")
+        #expect(await transport.requests.map(\.url) == [CalendarProvider.outlook.tokenURL])
     }
 
     @Test func googleLoginPagesEventsAndDisconnect() async throws {
@@ -140,11 +294,12 @@ struct CalendarAPITests {
             {"items":[{"id":"two","start":{"dateTime":"2027-01-16T16:00:01.000+08:00"},
               "end":{"dateTime":"2027-01-16T17:00:01+08:00"}}]}
             """#),
-            (200, "{}")
+            (200, "{}"), (200, "")
         ])
         let tokens = MemoryTokens()
         let client = CalendarClient(transport: transport, keychain: tokens)
-        let login = try CalendarLogin(provider: .google, clientID: googleClient)
+        let owner = CalendarAccount(provider: .google, clientID: googleClient, subject: "user1", name: "Home")
+        let login = try CalendarLogin(.export(owner))
         let account = try await client.connect(login, callback: callback(login))
         #expect(account.name == "calendar@example.com")
         #expect(try tokens.read(account.id) == "refresh")
@@ -171,7 +326,10 @@ struct CalendarAPITests {
         #expect(parameter("pageToken", in: requests[5].url) == "two")
         #expect(requests[6].httpMethod == "POST")
         #expect(requests[6].url?.absoluteString.hasSuffix("/calendars/abc%23x%2Fy@group/events") == true)
-        try await client.disconnect(account)
+        #expect(try await client.disconnect(account) == .removed)
+        let revoke = try #require(await transport.requests.last)
+        #expect(revoke.url?.absoluteString == "https://oauth2.googleapis.com/revoke")
+        #expect(field("token", in: revoke) == "refresh")
         await #expect(throws: CalendarAccessError.signIn) { try await client.calendars(for: account) }
     }
 
@@ -193,7 +351,8 @@ struct CalendarAPITests {
         ])
         let tokens = MemoryTokens()
         let client = CalendarClient(transport: transport, keychain: tokens)
-        let login = try CalendarLogin(provider: .outlook, clientID: microsoftClient)
+        let owner = CalendarAccount(provider: .outlook, clientID: microsoftClient, subject: "user1", name: "Office")
+        let login = try CalendarLogin(.export(owner))
         let account = try await client.connect(login, callback: callback(login))
         let calendars = try await client.calendars(for: account)
         try #require(calendars.count == 2)
@@ -237,7 +396,7 @@ struct CalendarAPITests {
         let client = CalendarClient(transport: transport, keychain: tokens)
         let read = Task { try await client.calendars(for: account) }
         await transport.waitForRequest()
-        try await client.disconnect(account)
+        #expect(try await client.disconnect(account) == .removed)
         await transport.finish()
         await #expect(throws: CancellationError.self) { try await read.value }
         #expect(throws: CalendarAccessError.signIn) { try tokens.read(account.id) }
@@ -250,7 +409,7 @@ struct CalendarAPITests {
         ])
         let tokens = MemoryTokens()
         let client = CalendarClient(transport: transport, keychain: tokens)
-        let login = try CalendarLogin(provider: .google, clientID: googleClient)
+        let login = try CalendarLogin(.connect(.google), clientID: googleClient)
         await #expect(throws: CalendarAccessError.denied) { try await client.connect(login, callback: callback(login)) }
         let account = CalendarAccount(provider: .google, clientID: googleClient, subject: "1", name: "Test")
         tokens.save("revoked", for: account.id)

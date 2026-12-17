@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 import ZtodoCore
 
@@ -6,6 +7,7 @@ struct SheetView: View {
     let sheet: EditorSheet
     @State private var title = ""
     @State private var color = ListColor.ocean
+    @State private var followUpDate = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -41,12 +43,29 @@ struct SheetView: View {
                 }
             case .removeTask(let item):
                 Text("Delete “\(item.title)”?").font(.title3.bold()).lineLimit(3)
-                Text("This also deletes all steps and notes for this task.")
+                let steps = item.steps.count == 1 ? "1 step" : "\(item.steps.count) steps"
+                let hasNotes = !item.notes.isEmpty || item.steps.contains { !$0.notes.isEmpty }
+                Text(hasNotes ? "This also deletes \(steps) and all notes." : "This also deletes \(steps).")
                 actions("Delete Task", destructive: true) {
                     workspace.deleteTask(item.id)
                 }
             case .calendar(let draft):
                 CalendarSheet(workspace: workspace, draft: draft)
+            case .followUp(let event):
+                Text("Follow-up Task").font(.title3.bold())
+                TextField("Task title", text: $title)
+                    .textFieldStyle(.roundedBorder)
+                    .onAppear {
+                        title = "Follow up on \(event.title)"
+                        followUpDate = max(event.start, workspace.schedule.todayInterval.start)
+                    }
+                DatePicker("Task date", selection: $followUpDate, displayedComponents: .date)
+                Text("This task stays in \(AppBrand.name) even if the meeting changes or is canceled.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                actions("Create Task", disabled: name.isEmpty) {
+                    workspace.createTask(name, on: Day(followUpDate, in: workspace.schedule.calendar))
+                }
             }
         }
         .padding(20)
@@ -75,11 +94,15 @@ struct SheetView: View {
 private struct CalendarSheet: View {
     let workspace: Workspace
     let draft: EventDraft
+    @Environment(\.webAuthenticationSession) private var webSession
     @State private var calendarID = ""
     @State private var error: String?
     @State private var saving = false
 
     var body: some View {
+        let calendars = workspace.calendars
+        let destination = calendars.exportDestinations.first { $0.id == calendarID }
+        let needsPermission = destination?.account.canExport == false
         VStack(alignment: .leading, spacing: 14) {
             Text("Add to Calendar").font(.title3.bold())
             Text(draft.title).lineLimit(3)
@@ -88,36 +111,54 @@ private struct CalendarSheet: View {
                 .font(.callout).foregroundStyle(.secondary)
             Picker("Calendar", selection: $calendarID) {
                 Text("Choose calendar").tag("")
-                ForEach(workspace.calendars.writable) { choice in
+                ForEach(calendars.exportDestinations) { choice in
                     Text(choice.label).tag(choice.id)
                 }
             }
             .disabled(saving)
-            Text("Adds a one-time copy of the title and time. Notes stay private. Later changes in \(AppBrand.name) won’t update the event.")
+            .onChange(of: calendarID) { error = nil }
+            Text(needsPermission
+                 ? "Sign in with the selected account to allow calendar edits. You’ll confirm the event separately."
+                 : "Adds a one-time copy of the title and time. Notes stay private. Later changes in \(AppBrand.name) won’t update the event.")
                 .fixedSize(horizontal: false, vertical: true)
                 .font(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(Ink.danger) }
             HStack {
                 Spacer()
                 Button("Cancel") { workspace.sheet = nil }.keyboardShortcut(.cancelAction)
-                Button("Add Event") {
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        do {
-                            try await workspace.calendars.add(draft, to: calendarID)
-                            workspace.sheet = nil
-                            workspace.message("Event added.")
-                            workspace.calendars.refresh(for: workspace.schedule.week)
-                        } catch { self.error = error.localizedDescription }
-                    }
+                Button(needsPermission ? "Allow Calendar Edits…" : "Add Event") {
+                    guard let destination else { return }
+                    Task { await submit(to: destination) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!workspace.calendars.writable.contains { $0.id == calendarID })
+                .disabled(destination == nil || calendars.changingAccount)
             }
             .disabled(saving)
         }
         .interactiveDismissDisabled(saving)
+    }
+
+    private func submit(to destination: CalendarChoice) async {
+        guard !saving else { return }
+        error = nil
+        saving = true
+        defer { saving = false }
+        let calendars = workspace.calendars
+        do {
+            guard destination.account.canExport else {
+                try await calendars.requestExportAccess(to: destination.id, for: workspace.schedule.week,
+                                                        authenticate: webSession.authenticateCalendar)
+                return
+            }
+            try await calendars.add(draft, to: destination.id)
+            workspace.sheet = nil
+            workspace.message("Event added.")
+            calendars.refresh(for: workspace.schedule.week)
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

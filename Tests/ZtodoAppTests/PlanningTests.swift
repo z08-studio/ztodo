@@ -115,6 +115,77 @@ struct PlanningTests {
         }
     }
 
+    @Test func deletionWithoutStepsSkipsConfirmationAndUndoRestoresTheTask() throws {
+        try withWorkspace { model in
+            var task = Todo("Plan", day: model.schedule.today)
+            task.notes = "Bring the agenda"
+            let other = Todo("Send")
+            model.planner.items = [task, other]
+            model.selectedTaskID = task.id
+            model.stepDrafts[task.id] = "Review"
+            model.linkTimer(to: PlanID(taskID: task.id))
+            model.timer.toggle()
+            let clock = model.timer.clock
+
+            model.requestTaskDeletion(task.id)
+            #expect(model.sheet == nil && model.selectedTaskID == nil)
+            #expect(model.planner.items == [other] && model.stepDrafts.isEmpty)
+            #expect(model.timer.running && model.timer.clock.links.isEmpty)
+            #expect(model.flush())
+            #expect(try model.storage.load().items == [other])
+
+            let undo = try #require(model.notice?.undo)
+            let new = Todo("New")
+            model.planner.items.insert(new, at: 0)
+            undo()
+            #expect(model.notice == nil)
+            #expect(model.planner.items == [new, task, other])
+            #expect(model.stepDrafts[task.id] == "Review")
+            #expect(model.timer.clock == clock)
+            model.timer.reset()
+        }
+    }
+
+    @Test func undoDoesNotRestoreADeletedListOrLinkToANewTimer() throws {
+        try withWorkspace { model in
+            let list = TaskList(name: "Work")
+            let task = Todo("Review", listID: list.id)
+            model.planner.lists = [list]
+            model.planner.items = [task]
+            model.linkTimer(to: PlanID(taskID: task.id))
+            model.requestTaskDeletion(task.id)
+            #expect(model.sheet == nil && model.planner.items.isEmpty)
+            model.removeList(list.id)
+            model.timer.chooseDuration(900)
+            let undo = try #require(model.notice?.undo)
+            undo()
+            #expect(model.planner.items.map(\.id) == [task.id])
+            #expect(model.planner.items.first?.listID == nil)
+            #expect(model.timer.clock.links.isEmpty)
+            model.timer.reset()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func deletionWithAnySavedStepWaitsForConfirmation(completed: Bool) throws {
+        try withWorkspace { model in
+            var task = Todo("Release")
+            task.steps = [Step("Review")]
+            task.steps[0].isDone = completed
+            model.planner.items = [task]
+            model.selectedTaskID = task.id
+            model.requestTaskDeletion(task.id)
+            guard case .removeTask(let pending) = model.sheet else {
+                Issue.record("Expected task deletion confirmation")
+                return
+            }
+            #expect(pending == task)
+            #expect(model.notice == nil && model.selectedTask == task)
+            model.sheet = nil
+            #expect(model.planner.items == [task])
+        }
+    }
+
     @Test func taskCompletionChimeLoadsAtItsOriginalVolume() throws {
         let sound = try #require(AppDelegate.makeTaskCompletionSound())
         #expect(abs(sound.duration - 1.15) < 0.01)
@@ -469,6 +540,27 @@ struct PlanningTests {
             #expect(model.planner.items[0].rule == .never)
             #expect(model.planner.entries(in: .week, schedule: schedule).isEmpty)
             #expect(model.planner.items[0].steps.count == 1)
+        }
+    }
+
+    @Test func manyTimerLinksKeepSelectionOrderAndResolveStepsWithinTheirParents() throws {
+        try withWorkspace { model in
+            let shared = Step("Check")
+            let tasks = (1...32).map { index in
+                var task = Todo("Report \(index)")
+                task.steps = [shared]
+                return task
+            }
+            model.planner.items = tasks
+            let ids = tasks.reversed().flatMap {
+                [PlanID(taskID: $0.id, stepID: shared.id), PlanID(taskID: $0.id)]
+            }
+            for id in ids { model.linkTimer(to: id) }
+            #expect(model.linkedTimerEntries.map(\.id) == ids)
+            model.planner.items.remove(at: 11)
+            let remaining = ids.filter { $0.taskID != tasks[11].id }
+            #expect(model.linkedTimerEntries.map(\.id) == remaining)
+            #expect(model.timer.clock.links == remaining)
         }
     }
 

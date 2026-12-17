@@ -12,7 +12,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin/$product" "$app/Contents/MacOS/$product"
 install -m 644 Sources/Ztodo/Resources/TaskCompletion.wav "$app/Contents/Resources/"
 cp Packaging/Info.plist "$app/Contents/Info.plist"
-# Optional public IDs for distribution. Local builds can set these in Calendar Settings.
+# Only read public client IDs. Environment values (including an explicit empty string) override local builds.
+if [[ -z "${ZTODO_GOOGLE_CLIENT_ID+x}" && -f .calendar-ids/google ]]; then
+    ZTODO_GOOGLE_CLIENT_ID="$(<.calendar-ids/google)"
+fi
+if [[ -z "${ZTODO_MICROSOFT_CLIENT_ID+x}" && -f .calendar-ids/microsoft ]]; then
+    ZTODO_MICROSOFT_CLIENT_ID="$(<.calendar-ids/microsoft)"
+fi
 if [[ -n "${ZTODO_GOOGLE_CLIENT_ID:-}" ]]; then
     if [[ ! "$ZTODO_GOOGLE_CLIENT_ID" =~ ^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$ ]]; then
         echo "Invalid ZTODO_GOOGLE_CLIENT_ID" >&2

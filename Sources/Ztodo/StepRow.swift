@@ -144,7 +144,6 @@ struct StepRow: View {
                         if workspace.timer.active && !workspace.timer.finished { replaceTimer = true }
                         else { countDownToStep() }
                     }
-                    .disabled(!workspace.timer.canStartCountdown(to: entry.id))
                 }
             } else if step.time == nil {
                 timeAction
@@ -170,10 +169,6 @@ struct StepRow: View {
 
     private func countDownToStep() {
         guard workspace.planner.entry(for: entry.id)?.isOpen == true else { return }
-        guard workspace.timer.canStartCountdown(to: entry.id) else {
-            workspace.message(CountdownModel.linkLimitMessage)
-            return
-        }
         guard let date = step.time, workspace.timer.start(until: date, linkedTo: entry.id) else {
             workspace.message("Choose a future time for this step.")
             return

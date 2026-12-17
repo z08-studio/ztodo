@@ -11,7 +11,6 @@ public struct Countdown: Codable, Equatable, Sendable {
     }
 
     public static let limit = 99 * 3600 + 59 * 60 + 59
-    public static let linkLimit = 3
     public private(set) var duration = 30 * 60
     // Only a chosen interval can be reused as a suggestion. A deadline's
     // distance from the current time is incidental, even after a relaunch.
@@ -24,7 +23,6 @@ public struct Countdown: Codable, Equatable, Sendable {
     // At zero the session can still be extended, but its rows lose their highlights.
     public private(set) var sessionLinks: [CountdownLink] = []
     public var links: [CountdownLink] { phase == .finished ? [] : sessionLinks }
-    public var linksFull: Bool { links.count >= Self.linkLimit }
 
     public init() {}
 
@@ -52,22 +50,15 @@ public struct Countdown: Codable, Equatable, Sendable {
         // Ignore stale active links in a finished countdown from an older version.
         let key: CodingKeys = phase == .finished ? .resumableLinks : .links
         if let saved = try values.decodeIfPresent([CountdownLink].self, forKey: key) {
-            // Older versions allowed unlimited links. Keep the first distinct selections in order.
-            for id in saved where !sessionLinks.contains(id) {
-                sessionLinks.append(id)
-                if sessionLinks.count == Self.linkLimit { break }
-            }
+            var seen = Set<CountdownLink>()
+            sessionLinks = saved.filter { seen.insert($0).inserted }
         } else if phase != .finished, let link = try values.decodeIfPresent(CountdownLink.self, forKey: .link) {
             sessionLinks = [link]
         }
     }
 
-    public func canLink(_ id: CountdownLink) -> Bool {
-        !linksFull || links.contains(id)
-    }
-
     @discardableResult public mutating func addLink(_ id: CountdownLink) -> Bool {
-        guard !linksFull, !links.contains(id) else { return false }
+        guard !links.contains(id) else { return false }
         // A new selection after the alert prepares the next run without starting it.
         if phase == .finished { reset() }
         sessionLinks.append(id)

@@ -33,7 +33,7 @@ struct CountdownTests {
         }
     }
 
-    @Test func restoresOnlyTheFirstThreeDistinctLinksAndNeverEvictsOneToAddAnother() throws {
+    @Test func restoresEveryDistinctLinkInSelectionOrderAndAllowsMore() throws {
         struct SavedCountdown: Encodable {
             let duration = 600
             let phase: Countdown.Phase
@@ -42,21 +42,17 @@ struct CountdownTests {
         let a = PlanID(taskID: UUID())
         let step = PlanID(taskID: a.taskID, stepID: UUID())
         let b = PlanID(taskID: UUID())
-        let c = PlanID(taskID: UUID())
+        let others = (0..<64).map { _ in PlanID(taskID: UUID()) }
         let deadline = now.addingTimeInterval(123)
-        let old = SavedCountdown(phase: .running(until: deadline), links: [a, a, step, b, c])
+        let old = SavedCountdown(phase: .running(until: deadline), links: [a, a, step] + others + [step])
         var clock = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(old))
-        #expect(clock.links == [a, step, b])
-        #expect(clock.linksFull)
-        #expect(clock.canLink(step))
-        #expect(!clock.canLink(c))
-        #expect(clock.addLink(b) == false)
-        #expect(clock.addLink(c) == false)
-        #expect(clock.links == [a, step, b])
+        #expect(clock.links == [a, step] + others)
+        #expect(clock.addLink(step) == false)
+        #expect(clock.addLink(b) == true)
+        #expect(clock.links == [a, step] + others + [b])
         clock.removeLinks { $0 == step }
-        #expect(!clock.linksFull)
-        #expect(clock.addLink(c) == true)
-        #expect(clock.links == [a, b, c])
+        #expect(clock.addLink(step) == true)
+        #expect(clock.links == [a] + others + [b, step])
         #expect(clock.deadline == deadline)
         #expect(try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(clock)) == clock)
     }
@@ -133,7 +129,7 @@ struct CountdownTests {
         #expect(lateExtension.sessionDuration == 660)
 
         #expect(clock.finishIfDue(at: deadline) == true)
-        #expect(clock.links.isEmpty && !clock.linksFull)
+        #expect(clock.links.isEmpty)
         let saved = try JSONEncoder().encode(clock)
         var restored = try JSONDecoder().decode(Countdown.self, from: saved)
         #expect(restored.links.isEmpty && restored.sessionLinks == links)
@@ -171,18 +167,18 @@ struct CountdownTests {
             let links = [PlanID(taskID: UUID())]
             let resumableLinks: [PlanID]
         }
-        let ids = (0...Countdown.linkLimit).map { _ in PlanID(taskID: UUID()) }
+        let ids = (0..<8).map { _ in PlanID(taskID: UUID()) }
         let saved = SavedCountdown(resumableLinks: [ids[0]] + ids)
         var timer = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(saved))
         #expect(timer.links.isEmpty)
-        #expect(timer.sessionLinks == Array(ids.prefix(Countdown.linkLimit)))
+        #expect(timer.sessionLinks == ids)
         timer.removeLinks { $0 == ids[1] }
         let data = try JSONEncoder().encode(timer)
         var restored = try JSONDecoder().decode(Countdown.self, from: data)
         #expect(restored == timer)
         #expect(restored.extend(by: 300, at: now, start: false) == true)
         #expect(restored.phase == .paused(remaining: 300))
-        #expect(restored.links == [ids[0], ids[2]])
+        #expect(restored.links == ids.filter { $0 != ids[1] })
         #expect(restored.duration == 1200)
     }
 

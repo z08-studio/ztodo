@@ -123,12 +123,10 @@ struct TimerLinkAction: View {
 
     var body: some View {
         let status = workspace.timer.linkStatus(for: id)
-        let blocked = !workspace.timer.canLink(id)
         let name = id.stepID == nil ? "Task" : "Step"
         let title = status == nil ? "Link Timer to \(name)" : "Unlink \(name) from Timer"
         if style == .menu {
-            Button(blocked ? "\(title) (\(workspace.timer.clock.links.count)/\(Countdown.linkLimit))" : title, action: toggle)
-                .disabled(blocked)
+            Button(title, action: toggle)
         } else if let status {
             Button(action: toggle) {
                 TimerLinkLabel(timer: workspace.timer, status: status, iconOnly: style == .icon, hovering: hovering)
@@ -144,9 +142,8 @@ struct TimerLinkAction: View {
             .accessibilityLabel(title)
         } else {
             let hint = "Link \(name.lowercased()) to this timer"
-            IconButton("timer", blocked ? CountdownModel.linkLimitMessage : hint, color: Ink.muted, action: toggle)
-                .accessibilityLabel(blocked ? "\(title). \(CountdownModel.linkLimitMessage)" : title)
-                .disabled(blocked)
+            IconButton("timer", hint, color: Ink.muted, action: toggle)
+                .accessibilityLabel(title)
         }
     }
 

@@ -36,7 +36,7 @@ struct TaskPanel: View {
                 if !item.isDone {
                     TimerLinkAction(workspace: workspace, id: PlanID(taskID: item.id), style: .icon)
                 }
-                IconButton("trash", "Delete task", color: Ink.muted) { workspace.sheet = .removeTask(item) }
+                IconButton("trash", "Delete task", color: Ink.muted) { workspace.requestTaskDeletion(item.id) }
                 IconButton("xmark", "Close task details (Esc)") { workspace.selectedTaskID = nil }
                     .keyboardShortcut(.cancelAction)
             }
@@ -251,7 +251,7 @@ struct CalendarButton: View {
     var inMenu = false
 
     var body: some View {
-        let needsSetup = workspace.calendars.writable.isEmpty
+        let needsSetup = workspace.calendars.exportDestinations.isEmpty
         let add = {
             if needsSetup {
                 workspace.showSettings(.calendars)

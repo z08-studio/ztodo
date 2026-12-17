@@ -25,14 +25,17 @@ private actor FakeCalendarService: CalendarService {
 
     func connect(_ login: CalendarLogin, callback: URL) -> CalendarAccount {
         prompts += 1
-        return login.provider == .google ? google : outlook
+        let account = login.provider == .google ? google : outlook
+        return CalendarAccount(provider: account.provider, clientID: account.clientID, subject: "1", name: account.name,
+                               canExport: login.authorization.requestsWrite)
     }
 
-    func disconnect(_ account: CalendarAccount) async {
+    func disconnect(_ account: CalendarAccount) async -> CalendarDisconnectResult {
         let action = duringDisconnect
         duringDisconnect = nil
         await action?()
         removed.append(account.id)
+        return .removed
     }
 
     func calendars(for account: CalendarAccount) throws -> [CalendarChoice] {
@@ -40,7 +43,7 @@ private actor FakeCalendarService: CalendarService {
         let color = CGColor(gray: 0.5, alpha: 1)
         var choices = [CalendarChoice(account: account, remoteID: "main", name: account.name,
                                       color: color, writable: true)]
-        if account == outlook {
+        if account.id == outlook.id {
             choices.append(CalendarChoice(account: account, remoteID: "shared", name: "Shared",
                                           color: color, writable: false))
         }
@@ -128,12 +131,33 @@ struct InteractionTests {
         model.configure(.google, clientID: "invalid")
         #expect(model.clientIDs[.google] == nil)
         model.configure(.google, clientID: googleID)
-        await model.connect(.google, for: week) { _, _ in throw CancellationError() }
+        await model.connect(.connect(.google), for: week) { _, _ in throw CancellationError() }
         #expect(model.error == nil)
         #expect(model.connecting == nil)
         #expect(await service.reads.isEmpty)
         #expect(await service.writes.isEmpty)
         #expect(await service.prompts == 0)
+    }
+
+    @Test @MainActor func changingBundledClientOnlyAffectsNewConnections() throws {
+        let fixture = try WorkspaceFixture()
+        let defaults = fixture.defaults
+        let key = CalendarProvider.google.clientIDKey
+        defaults.set(try JSONEncoder().encode([google]), forKey: "calendarAccounts")
+        let bundled = "123-new.apps.googleusercontent.com"
+        let service = FakeCalendarService()
+        let model = Calendars(client: service, defaults: defaults, bundleInfo: [key: bundled])
+        let current = try #require(model.clientIDs[.google])
+        #expect(try CalendarLogin(.connect(.google), clientID: current).clientID == bundled)
+        #expect(try CalendarLogin(.reconnect(google), clientID: current).clientID == googleID)
+        #expect(try CalendarLogin(.export(google), clientID: current).clientID == googleID)
+
+        let fallback = Calendars(client: service, defaults: defaults, bundleInfo: [key: "invalid"])
+        #expect(fallback.clientIDs[.google] == googleID)
+        let custom = "123-local.apps.googleusercontent.com"
+        defaults.set(custom, forKey: key)
+        let overridden = Calendars(client: service, defaults: defaults, bundleInfo: [key: bundled])
+        #expect(overridden.clientIDs[.google] == custom)
     }
 
     @Test @MainActor func calendarSelectionAndWriteBoundaries() async throws {
@@ -146,7 +170,7 @@ struct InteractionTests {
         model.configure(.google, clientID: googleID)
         model.configure(.outlook, clientID: outlookID)
         for provider in [CalendarProvider.google, .outlook, .google] {
-            await model.connect(provider, for: week) { url, _ in url }
+            await model.connect(.connect(provider), for: week) { url, _ in url }
         }
         await model.refreshTask?.value
         #expect(model.accounts == [google, outlook])
@@ -161,7 +185,8 @@ struct InteractionTests {
         await model.refreshTask?.value
         #expect(model.entries.count == 3)
         #expect(Set(await service.reads) == Set([g, e, shared]))
-        #expect(model.writable.map(\.id) == [g, e])
+        #expect(model.exportDestinations.map(\.id) == [g, e])
+        #expect(model.writable.isEmpty)
         model.select(g, enabled: false, for: week)
         #expect(model.entries.map(\.title) == ["Work", "Shared"])
         await model.refreshTask?.value
@@ -170,12 +195,22 @@ struct InteractionTests {
         #expect(reloaded.clientIDs[.google] == googleID)
         #expect(reloaded.selected == [e, shared])
         let draft = EventDraft(title: "Copy", date: Date(), allDay: false, calendar: .current)
-        for forbidden in [g, shared, "unknown"] {
+        for forbidden in [g, e, shared, "unknown"] {
             do {
                 try await model.add(draft, to: forbidden)
                 Issue.record("Unexpected write to \(forbidden)")
             } catch CalendarAccessError.unavailable {}
         }
+        do {
+            try await model.requestExportAccess(to: e, for: week) { _, _ in throw CancellationError() }
+            Issue.record("A canceled grant should not allow writing")
+        } catch is CancellationError {}
+        #expect(model.writable.isEmpty)
+        #expect(model.entries.count == 2)
+        try await model.requestExportAccess(to: e, for: week) { url, _ in url }
+        #expect(model.writable.map(\.id) == [e])
+        let authorized = Calendars(client: service, defaults: defaults)
+        #expect(authorized.accounts.filter(\.canExport).map(\.id) == [outlook.id])
         #expect(await service.writes.isEmpty)
         try await model.add(draft, to: e)
         #expect(await service.writes == [e])

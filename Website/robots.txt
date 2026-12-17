@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ztodo.app/sitemap.xml

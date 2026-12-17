@@ -89,7 +89,7 @@ struct WorkspaceView: View {
         .onAppear { workspace.calendars.refresh(for: workspace.schedule.week) }
         .onChange(of: workspace.schedule) { _, schedule in workspace.calendars.refresh(for: schedule.week) }
         .onReceive(Timer.publish(every: 300, on: .main, in: .common).autoconnect()) { _ in
-            if NSApp.isActive && !workspace.calendars.selected.isEmpty {
+            if !workspace.calendars.selected.isEmpty {
                 workspace.calendars.refresh(for: workspace.schedule.week, ifOlderThan: 60)
             }
         }
@@ -97,6 +97,7 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in workspace.refreshDay() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             workspace.refreshDay()
+            workspace.calendars.refresh(for: workspace.schedule.week, ifOlderThan: 30)
         }
     }
 }

@@ -86,7 +86,7 @@ extension CalendarClient {
     }
 
     func add(_ draft: EventDraft, to calendar: CalendarChoice) async throws {
-        guard calendar.writable else { throw CalendarAccessError.unavailable }
+        guard calendar.writable, calendar.account.canExport else { throw CalendarAccessError.unavailable }
         var request = URLRequest(url: calendar.eventURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

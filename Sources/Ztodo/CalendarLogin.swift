@@ -35,24 +35,28 @@ enum CalendarProvider: String, CaseIterable, Identifiable, Codable, Sendable {
             : URL(string: "https://graph.microsoft.com/oidc/userinfo")!
     }
 
-    var calendarScopes: [String] {
+    func calendarScopes(forExport: Bool) -> [String] {
         switch self {
         case .google:
             ["https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-             "https://www.googleapis.com/auth/calendar.events"]
+             forExport ? "https://www.googleapis.com/auth/calendar.events"
+                       : "https://www.googleapis.com/auth/calendar.events.readonly"]
         case .outlook:
-            ["https://graph.microsoft.com/Calendars.ReadWrite"]
+            [forExport ? "https://graph.microsoft.com/Calendars.ReadWrite"
+                       : "https://graph.microsoft.com/Calendars.ReadBasic"]
         }
     }
 
-    func hasCalendarAccess(_ scope: String) -> Bool {
+    func hasCalendarAccess(_ scope: String, forExport: Bool = false) -> Bool {
         let granted = Set(scope.split(separator: " ").map(String.init))
         switch self {
         case .google:
-            return granted.isSuperset(of: calendarScopes)
+            return granted.isSuperset(of: calendarScopes(forExport: true))
+                || (!forExport && granted.isSuperset(of: calendarScopes(forExport: false)))
         case .outlook:
             // Graph may shorten scopes to the permission name in the token response.
-            return granted.contains("Calendars.ReadWrite") || granted.isSuperset(of: calendarScopes)
+            let allowed = forExport ? ["Calendars.ReadWrite"] : ["Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"]
+            return allowed.contains { granted.contains($0) || granted.contains("https://graph.microsoft.com/" + $0) }
         }
     }
 }
@@ -62,11 +66,15 @@ struct CalendarAccount: Codable, Identifiable, Equatable, Sendable {
     let clientID: String
     let id: String
     let name: String
+    // Accounts saved before the permission split must opt in before the next export.
+    private let exportAuthorized: Bool?
+    var canExport: Bool { exportAuthorized == true }
 
-    init(provider: CalendarProvider, clientID: String, subject: String, name: String) {
+    init(provider: CalendarProvider, clientID: String, subject: String, name: String, canExport: Bool = false) {
         self.provider = provider
         self.clientID = clientID
         self.name = name
+        exportAuthorized = canExport
         // A calendar ID (and even a user's email) can occur under multiple accounts.
         id = provider.rawValue + "." + digest("\(clientID):\(subject)")
     }
@@ -87,18 +95,46 @@ private func nonce() -> String {
     base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
 }
 
+enum CalendarAuthorization: Sendable {
+    case connect(CalendarProvider)
+    case reconnect(CalendarAccount)
+    case export(CalendarAccount)
+
+    var provider: CalendarProvider {
+        switch self {
+        case .connect(let provider): provider
+        case .reconnect(let account), .export(let account): account.provider
+        }
+    }
+
+    var account: CalendarAccount? {
+        switch self {
+        case .connect: nil
+        case .reconnect(let account), .export(let account): account
+        }
+    }
+
+    var requestsWrite: Bool {
+        if case .export = self { return true }
+        return false
+    }
+}
+
 struct CalendarLogin: Sendable {
-    let provider: CalendarProvider
+    var provider: CalendarProvider { authorization.provider }
     let clientID: String
+    let authorization: CalendarAuthorization
     let scheme: String
     private let redirectURI: String
     private let state = nonce()
     private let verifier = nonce()
 
-    init(provider: CalendarProvider, clientID: String) throws {
+    init(_ authorization: CalendarAuthorization, clientID defaultID: String? = nil) throws {
+        let provider = authorization.provider
+        let clientID = authorization.account?.clientID ?? defaultID ?? ""
         guard provider.accepts(clientID) else { throw CalendarAccessError.configuration }
-        self.provider = provider
         self.clientID = clientID
+        self.authorization = authorization
         switch provider {
         case .google:
             scheme = clientID.split(separator: ".").reversed().joined(separator: ".")
@@ -110,7 +146,8 @@ struct CalendarLogin: Sendable {
     }
 
     var url: URL {
-        var scopes = ["openid", "email", "profile"] + provider.calendarScopes
+        // Installed Google clients need a new consent flow with the full set of requested scopes.
+        var scopes = ["openid", "email"] + provider.calendarScopes(forExport: authorization.requestsWrite)
         if provider == .outlook { scopes.append("offline_access") }
         var parameters: [URLQueryItem] = [
             .init(name: "client_id", value: clientID),
@@ -150,12 +187,16 @@ struct CalendarLogin: Sendable {
 
 extension CalendarProvider {
     func tokenRequest(_ fields: [String: String]) -> URLRequest {
+        Self.formRequest(to: tokenURL, fields: fields)
+    }
+
+    static func formRequest(to url: URL, fields: [String: String]) -> URLRequest {
         // Form decoders treat literal "+" as a space, including in an opaque refresh token.
         let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let body = fields.map { name, value in
             name + "=" + value.addingPercentEncoding(withAllowedCharacters: unreserved)!
         }.joined(separator: "&")
-        var request = URLRequest(url: tokenURL)
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.utf8)
@@ -164,13 +205,14 @@ extension CalendarProvider {
 }
 
 enum CalendarAccessError: LocalizedError, Equatable {
-    case configuration, callback, denied, signIn, unavailable, keychain, invalidResponse, service(Int)
+    case configuration, callback, denied, wrongAccount, signIn, unavailable, keychain, invalidResponse, service(Int)
 
     var errorDescription: String? {
         switch self {
         case .configuration: "Check the OAuth client ID and redirect URI in Calendar Settings."
         case .callback: "Couldn’t verify the sign-in response. Please try again."
         case .denied: "Calendar permission was not granted. Sign in and allow calendar access."
+        case .wrongAccount: "Sign in with the account shown for the selected calendar."
         case .signIn: "Sign in again to restore access to this account."
         case .unavailable: "This calendar is no longer writable. Choose another calendar in Settings."
         case .keychain: "Couldn’t access the login keychain. Unlock it and try again."

@@ -37,6 +37,21 @@ struct TaskBoard: View {
                 TodayOverview(workspace: workspace, tasks: sectionItems, width: width, height: height)
             }
             taskTools
+            if dated && !workspace.isSearching && !workspace.calendars.accountErrors.isEmpty {
+                HStack(spacing: 6) {
+                    Button { workspace.showSettings(.calendars) } label: {
+                        Label("Some calendars couldn’t refresh. Events may be out of date.", systemImage: "exclamationmark.triangle")
+                            .multilineTextAlignment(.leading)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    IconButton("arrow.clockwise", "Retry calendar refresh") {
+                        workspace.calendars.refresh(for: workspace.schedule.week)
+                    }.disabled(workspace.calendars.refreshing)
+                }
+                .font(.callout).foregroundStyle(Ink.amber)
+                .padding(.horizontal, 16).padding(.bottom, 4)
+            }
             if showingBoard {
                 if workspace.isSearching && items.isEmpty {
                     EmptyBoard(section: .week, hasCompleted: false, searching: true)
@@ -55,10 +70,13 @@ struct TaskBoard: View {
             if let notice = workspace.notice {
                 Rule()
                 HStack(spacing: 8) {
-                    Text(notice).lineLimit(3)
-                    if let id = workspace.revealID {
+                    Text(notice.text).lineLimit(3)
+                    if let undo = notice.undo {
+                        Button("Undo", action: undo)
+                            .buttonStyle(.plain).foregroundStyle(Ink.blue).fixedSize()
+                    } else if let id = notice.revealID {
                         Button("Show") { workspace.showTaskInLibrary(id) }
-                        .buttonStyle(.plain).foregroundStyle(Ink.blue)
+                            .buttonStyle(.plain).foregroundStyle(Ink.blue)
                     }
                     Spacer()
                     IconButton("xmark", "Dismiss") { workspace.notice = nil }
@@ -422,6 +440,9 @@ struct TaskBoard: View {
                             .monospacedDigit().foregroundStyle(Ink.secondary)
                         Text(event.title).lineLimit(1)
                         Spacer()
+                        IconButton("plus.circle", "Create follow-up task") {
+                            workspace.sheet = .followUp(event)
+                        }
                     }
                     .frame(minHeight: 21)
                     .help("\(event.title) · \(event.calendar.label)")
